@@ -1,0 +1,9 @@
+[project]
+name = "knoflow"
+version = "3.0.0"
+description = "知行台（KnoFlow）—— 本地优先、零第三方依赖的个人效率与知识工作台"
+requires-python = ">=3.9"
+dependencies = []
+
+[tool.uv]
+managed = true

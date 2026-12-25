@@ -1,0 +1,36 @@
+# Agent & local AI scratch files
+AGENTS.md
+.workbuddy/
+.superpowers/
+docs/superpowers/
+
+# Local runtime data, database, backups, snapshots & logs (contains personal data & API keys)
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+
+# Secrets & environment variables
+.env
+.env.*
+
+# Python virtual environments & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+
+# macOS & editor files
+.DS_Store
+._*
+.idea/
+.vscode/
+*.swp
+*.swo
+*.bak

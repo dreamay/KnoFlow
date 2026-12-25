@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>知行台 · KnoFlow</title>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('wb_theme')||'light';if(localStorage.getItem('wb_sidebar_collapsed')==='1')document.documentElement.dataset.sidebar='collapsed';}catch(e){document.documentElement.dataset.theme='light'}</script>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%231b8a72'/%3E%3Cpath d='M10 11h16M10 18h11M10 25h7' stroke='%23ffffff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <a class="brand" href="#/today" aria-label="知行台首页" title="知行台 · KnoFlow">
+          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="brand-text"><strong>知行台</strong><small>KNOFLOW</small></span>
+        </a>
+        <button class="sidebar-toggle" id="sidebarToggle" type="button" title="折叠 / 展开侧边栏" aria-label="折叠或展开侧边栏"><span data-icon="sidebar"></span></button>
+      </div>
+      <button class="capture-button" id="quickCapture" type="button" title="快速记录 (⌘K)"><span data-icon="plus"></span><span class="capture-text">快速记录</span><kbd>⌘ K</kbd></button>
+      <nav class="nav" aria-label="主导航">
+        <div class="nav-label">执行中心</div>
+        <a class="nav-item" href="#/today" data-route="today" title="今日工作台"><span data-icon="home"></span><span>今日工作台</span><span class="nav-count" id="todayCount"></span></a>
+        <a class="nav-item" href="#/calendar" data-route="calendar" title="日程日历"><span data-icon="calendar"></span><span>日程日历</span></a>
+        <a class="nav-item" href="#/tasks" data-route="tasks" title="任务清单"><span data-icon="check"></span><span>任务清单</span><span class="nav-count" id="taskCount"></span></a>
+        <div class="nav-label">项目推进</div>
+        <a class="nav-item" href="#/projects" data-route="projects" title="全部项目"><span data-icon="folder"></span><span>全部项目</span><span class="nav-count" id="projectCount"></span></a>
+        <div id="projectNav"></div>
+        <div class="nav-label">知识与资产</div>
+        <a class="nav-item" href="#/inbox" data-route="inbox" title="收集箱"><span data-icon="inbox"></span><span>收集箱</span><span class="nav-count" id="inboxCount"></span></a>
+        <a class="nav-item" href="#/notes" data-route="notes" title="知识库"><span data-icon="book"></span><span>知识库</span></a>
+        <a class="nav-item" href="#/links" data-route="links" title="资源导航"><span data-icon="compass"></span><span>资源导航</span></a>
+        <a class="nav-item" href="#/growth" data-route="growth" title="目标与习惯"><span data-icon="target"></span><span>目标与习惯</span></a>
+        <div class="nav-label">洞察复盘</div>
+        <a class="nav-item" href="#/insights" data-route="insights" title="周报与回顾"><span data-icon="chart"></span><span>周报与回顾</span></a>
+      </nav>
+      <div class="sidebar-foot">
+        <button class="side-action" id="themeToggle" type="button" title="切换浅色 / 深色模式"><span data-icon="moon"></span><span>切换深色模式</span></button>
+        <button class="side-action" id="settingsBtn" type="button" title="设置与数据"><span data-icon="settings"></span><span>设置与数据</span></button>
+        <div class="local-status" title="数据保存在本机"><span></span><em class="status-text">本机离线可用</em></div>
+      </div>
+    </aside>
+    <div class="app-frame">
+      <header class="topbar">
+        <a class="mobile-brand" href="#/today" aria-label="知行台首页">知</a>
+        <button class="search-trigger" id="searchTrigger" type="button"><span data-icon="search"></span><span>全局检索任务、项目、知识库…</span><kbd>⌘ K</kbd></button>
+        <div class="topbar-right">
+          <button class="btn btn-sm ai-top-btn" id="aiAssistantBtn" data-act="ai-assistant" type="button" title="打开 AI 写作助手"><span data-icon="sparkle"></span><span>AI 助手</span></button>
+          <button class="top-focus" id="topFocus" type="button" hidden></button>
+          <span class="top-date" id="topDate"></span>
+          <button class="avatar" id="avatarSettings" type="button" aria-label="设置">D</button>
+        </div>
+      </header>
+      <main class="main"><div id="view" class="view" aria-live="polite"></div></main>
+    </div>
+  </div>
+  <nav class="mobile-nav" aria-label="移动端主导航">
+    <a href="#/today" data-route="today"><span data-icon="home"></span><span>今日</span></a>
+    <a href="#/tasks" data-route="tasks"><span data-icon="check"></span><span>任务</span></a>
+    <a href="#/projects" data-route="projects"><span data-icon="folder"></span><span>项目</span></a>
+    <a href="#/notes" data-route="notes"><span data-icon="book"></span><span>知识库</span></a>
+    <button id="mobileMore" type="button"><span data-icon="menu"></span><span>更多</span></button>
+  </nav>
+  <div id="modalRoot"></div><div id="paletteRoot"></div><div id="toastRoot" class="toast-root" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
