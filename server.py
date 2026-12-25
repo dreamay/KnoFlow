@@ -19,6 +19,7 @@ from workbench import routes  # noqa: F401
 from workbench.ai import stream_ai_assist
 from workbench.api import ApiError, dispatch_api
 from workbench.backup import start_auto_backup_loop
+from workbench.claw_agent import start_claw_heartbeat_loop, stream_claw_approval, stream_claw_turn
 from workbench.db import DB_PATH, get_db, init_db
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -55,7 +56,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if method == "POST" and path == "/api/ai/stream":
                 body = self._read_json()
-                self._serve_ai_stream(body)
+                self._serve_sse(stream_ai_assist(body))
+            elif method == "POST" and path == "/api/claw/stream":
+                body = self._read_json()
+                self._serve_sse(stream_claw_turn(body))
+            elif method == "POST" and path == "/api/claw/approve-stream":
+                body = self._read_json()
+                self._serve_sse(stream_claw_approval(body))
             elif path.startswith("/api/"):
                 body = self._read_json() if method in ("POST", "PUT") else None
                 self._send_json(dispatch_api(method, path, query, body))
@@ -86,8 +93,7 @@ class Handler(BaseHTTPRequestHandler):
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise ApiError(400, "请求体不是合法的 JSON")
 
-    def _serve_ai_stream(self, body):
-        gen = stream_ai_assist(body)
+    def _serve_sse(self, gen):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -189,6 +195,7 @@ def main():
 
     init_db()
     start_auto_backup_loop()
+    start_claw_heartbeat_loop()
     if args.reset_links:
         conn = get_db()
         try:

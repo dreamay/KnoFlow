@@ -4,6 +4,7 @@ import { focusTick, setupFocus } from './js/focus.js';
 import { setupReminders } from './js/reminders.js';
 import { closePalette, openPalette } from './js/palette.js';
 import { openMobileMore, openSettings, toggleTheme } from './js/settings.js';
+import { setupClaw, toggleClaw } from './js/claw.js';
 import './js/ai.js';
 import './js/views/today.js';
 import './js/views/projects.js';
@@ -17,6 +18,7 @@ import './js/views/review.js';
 hydrateIcons();
 setupFocus();
 setupReminders();
+setupClaw();
 
 document.addEventListener('click', (event) => {
   const element = event.target.closest('[data-act]');
@@ -54,6 +56,10 @@ document.addEventListener('keydown', (event) => {
   if (modifier && event.key.toLowerCase() === 'k') {
     event.preventDefault();
     if (document.querySelector('#palette')) closePalette(); else openPalette();
+  }
+  if (modifier && event.key.toLowerCase() === 'j') {
+    event.preventDefault();
+    toggleClaw();
   }
   if (modifier && event.key.toLowerCase() === 's' && state.route === 'notes') {
     event.preventDefault();

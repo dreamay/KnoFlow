@@ -6,7 +6,7 @@ from datetime import date, datetime
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.environ.get("WORKBENCH_DB") or os.path.join(APP_DIR, "data", "workbench.db")
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -186,6 +186,33 @@ CREATE TABLE IF NOT EXISTS week_reviews (
   next_focus TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS claw_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL DEFAULT '新对话',
+  kind TEXT NOT NULL DEFAULT 'chat',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS claw_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL REFERENCES claw_sessions(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS claw_approvals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL REFERENCES claw_sessions(id) ON DELETE CASCADE,
+  tool_name TEXT NOT NULL,
+  tool_label TEXT NOT NULL DEFAULT '',
+  args_json TEXT NOT NULL DEFAULT '{}',
+  risk_note TEXT NOT NULL DEFAULT '',
+  state_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  resolved_at TEXT NOT NULL DEFAULT ''
+);
 """
 
 SEED_LINKS = [
@@ -317,6 +344,8 @@ def init_db() -> None:
         CREATE INDEX IF NOT EXISTS idx_focus_project ON focus_sessions(project_id);
         CREATE INDEX IF NOT EXISTS idx_project_files_project ON project_files(project_id);
         CREATE INDEX IF NOT EXISTS idx_file_versions_project ON file_versions(project_id, rel_path);
+        CREATE INDEX IF NOT EXISTS idx_claw_messages_session ON claw_messages(session_id, id);
+        CREATE INDEX IF NOT EXISTS idx_claw_approvals_session ON claw_approvals(session_id, status);
         """)
         seeded = conn.execute("SELECT value FROM meta WHERE key='links_seeded'").fetchone()
         if seeded is None:

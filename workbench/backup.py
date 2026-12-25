@@ -31,16 +31,18 @@ EXPORT_TABLES = {
     "goals": ["id", "title", "description", "category", "target_date", "progress", "status", "created_at", "updated_at"],
     "focus_sessions": ["id", "started_at", "ended_at", "minutes", "label", "created_at", "task_id", "project_id"],
     "week_reviews": ["week_key", "wins", "improvements", "next_focus", "updated_at"],
+    "claw_sessions": ["id", "title", "kind", "created_at", "updated_at"],
+    "claw_messages": ["id", "session_id", "role", "content", "steps_json", "created_at"],
 }
 
 TABLE_CLEAR_ORDER = [
-    "habit_checks", "focus_sessions", "milestones", "project_files", "file_versions", "todos", "quick_notes", "links", "articles",
+    "claw_messages", "claw_sessions", "habit_checks", "focus_sessions", "milestones", "project_files", "file_versions", "todos", "quick_notes", "links", "articles",
     "kb_folders", "kb_mounts", "events", "projects", "habits", "week_items", "goals", "week_reviews",
 ]
 
 TABLE_INSERT_ORDER = [
     "projects", "milestones", "project_files", "file_versions", "kb_folders", "kb_mounts", "links", "articles", "todos", "quick_notes", "habits", "habit_checks",
-    "week_items", "events", "goals", "focus_sessions", "week_reviews",
+    "week_items", "events", "goals", "focus_sessions", "week_reviews", "claw_sessions", "claw_messages",
 ]
 
 
