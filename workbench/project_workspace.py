@@ -9,13 +9,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import uuid
 import zipfile
 
 from .api import api
 from .common import ApiError, get_db, now_iso, require_project, row_of
 
-APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VERSIONS_ROOT = os.path.join(APP_DIR, "data", "file_versions")
+from .db import DATA_DIR
+
+VERSIONS_ROOT = os.path.join(DATA_DIR, "file_versions")
 
 TEXT_EXTS = {
     ".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
@@ -135,15 +138,13 @@ def _create_file_snapshot(conn, pid: int, root: str, rel: str, version_tag: str,
     if stat.st_size > 100 * 1024 * 1024:
         raise ApiError(400, "单个文件超过 100MB，暂不支持创建快照")
     tag = (version_tag or "").strip()[:40] or _suggest_next_version(conn, pid, norm_rel)
-    digest = _sha256(target)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    base_name = os.path.basename(target)
-    safe_tag = re.sub(r"[^a-zA-Z0-9._\u4e00-\u9fff-]", "_", tag)
     proj_dir = os.path.join(VERSIONS_ROOT, f"project_{pid}")
     os.makedirs(proj_dir, exist_ok=True)
-    stored_name = f"{stamp}_{safe_tag}_{base_name}"
+    stored_name = uuid.uuid4().hex + os.path.splitext(target)[1]
     stored_path = os.path.join(proj_dir, stored_name)
     shutil.copy2(target, stored_path)
+    digest = _sha256(stored_path)
+    stat = os.stat(stored_path)
 
     now = now_iso()
     cur = conn.execute(
@@ -495,6 +496,14 @@ def project_git_sync(req):
 # ==================== 4. 版本管理：模式 B（文档文件快照 + 目录封版） ====================
 
 
+def _snapshot_path(row):
+    root = os.path.realpath(os.path.join(VERSIONS_ROOT, f"project_{row['project_id']}"))
+    path = os.path.realpath(row["stored_path"])
+    if not path.startswith(root + os.sep):
+        return None
+    return path
+
+
 @api("GET", "/api/projects/<int:pid>/versions")
 def project_versions_list(req):
     pid = int(req.p("pid"))
@@ -515,7 +524,7 @@ def project_versions_list(req):
         items = []
         for r in rows:
             d = dict(r)
-            d["exists"] = os.path.isfile(d["stored_path"])
+            d["exists"] = os.path.isfile(_snapshot_path(r) or "")
             d["file_name"] = "项目目录封版 (.zip)" if d["rel_path"] == "__ARCHIVE__" else os.path.basename(d["rel_path"])
             items.append(d)
         return {"items": items}
@@ -556,8 +565,8 @@ def project_version_open(req):
         row = conn.execute("SELECT * FROM file_versions WHERE id=? AND project_id=?", (vid, pid)).fetchone()
         if not row:
             raise ApiError(404, "未找到该版本记录")
-        path = row["stored_path"]
-        if not os.path.isfile(path):
+        path = _snapshot_path(row)
+        if not path or not os.path.isfile(path):
             raise ApiError(404, "该版本的快照文件已丢失")
         _open_native(path, reveal=reveal)
         return {"ok": True}
@@ -577,22 +586,28 @@ def project_version_restore(req):
             raise ApiError(404, "未找到该版本记录")
         if row["rel_path"] == "__ARCHIVE__":
             raise ApiError(400, "项目打包归档不支持直接覆盖，请点击「访达定位」手动解压查看")
-        src = row["stored_path"]
-        if not os.path.isfile(src):
+        src = _snapshot_path(row)
+        if not src or not os.path.isfile(src):
             raise ApiError(404, "该版本的快照文件已丢失")
         dest, norm_rel = _safe_join(root, row["rel_path"])
-        # Safety backup of current file before overwriting
-        if os.path.isfile(dest):
-            _create_file_snapshot(
-                conn,
-                pid,
-                root,
-                norm_rel,
-                f"auto-backup-{datetime.now().strftime('%m%d-%H%M')}",
-                f"恢复到 {row['version_tag']} 前自动备份",
-            )
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.copy2(src, dest)
+        folder = os.path.dirname(dest)
+        os.makedirs(folder, exist_ok=True)
+        fd, staging = tempfile.mkstemp(dir=folder)
+        os.close(fd)
+        try:
+            shutil.copy2(src, staging)
+            if not row["sha256"] or _sha256(staging) != row["sha256"]:
+                raise ApiError(409, "快照校验失败，原文件未修改")
+            if os.path.isfile(dest):
+                _create_file_snapshot(
+                    conn, pid, root, norm_rel,
+                    f"auto-backup-{datetime.now().strftime('%m%d-%H%M')}",
+                    f"恢复到 {row['version_tag']} 前自动备份",
+                )
+            os.replace(staging, dest)
+        finally:
+            if os.path.exists(staging):
+                os.unlink(staging)
         return {"ok": True, "restored_tag": row["version_tag"], "rel_path": norm_rel}
     finally:
         conn.close()
@@ -607,10 +622,12 @@ def project_version_delete(req):
         row = conn.execute("SELECT * FROM file_versions WHERE id=? AND project_id=?", (vid, pid)).fetchone()
         if not row:
             raise ApiError(404, "未找到该版本记录")
-        stored = row["stored_path"]
+        stored = _snapshot_path(row)
         conn.execute("DELETE FROM file_versions WHERE id=? AND project_id=?", (vid, pid))
         conn.commit()
-        if stored and os.path.isfile(stored) and os.path.realpath(stored).startswith(os.path.realpath(VERSIONS_ROOT)):
+        if stored and os.path.isfile(stored) and not conn.execute(
+            "SELECT 1 FROM file_versions WHERE stored_path=?", (row["stored_path"],)
+        ).fetchone():
             try:
                 os.remove(stored)
             except OSError:
@@ -634,14 +651,17 @@ def project_archive_create(req):
         safe_tag = re.sub(r"[^a-zA-Z0-9._\u4e00-\u9fff-]", "_", tag)
         safe_name = re.sub(r"[^a-zA-Z0-9._\u4e00-\u9fff-]", "_", proj["name"])[:40]
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        zip_path = os.path.join(arch_dir, f"{safe_name}_{safe_tag}_{stamp}.zip")
+        zip_path = os.path.join(arch_dir, f"{safe_name}_{safe_tag}_{stamp}_{uuid.uuid4().hex}.zip")
 
         file_count = 0
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for cur_root, dirnames, filenames in os.walk(root):
-                dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in ARCHIVE_SKIP_DIRS]
+                dirnames[:] = [
+                    d for d in dirnames if not d.startswith(".") and d not in ARCHIVE_SKIP_DIRS
+                    and os.path.realpath(os.path.join(cur_root, d)) != os.path.realpath(VERSIONS_ROOT)
+                ]
                 for fname in filenames:
-                    if fname.startswith("."):
+                    if fname.startswith(".") or os.path.islink(os.path.join(cur_root, fname)):
                         continue
                     full = os.path.join(cur_root, fname)
                     try:

@@ -2,9 +2,14 @@
 from __future__ import annotations
 from datetime import date, timedelta
 from .api import api
+from .tasks import list_tasks
 from .common import ApiError, TASK_STATUSES, get_db, get_setting, now_iso, row_of, week_info_from_key, week_key_for
 from .growth import habit_list
 STATUSES = TASK_STATUSES
+
+# Historical records contain both local wall times and ISO instants with an offset.
+FOCUS_DAY = ("CASE WHEN substr(started_at,-1)='Z' OR substr(started_at,-6,1) IN ('+','-') "
+             "THEN date(started_at,'localtime') ELSE substr(started_at,1,10) END")
 
 @api("GET", "/api/overview")
 def api_overview(req):
@@ -14,19 +19,7 @@ def api_overview(req):
         t = today.isoformat()
         wk = week_key_for(today)
 
-        todo_order = (
-            " ORDER BY done ASC, "
-            "CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, due_date ASC, id DESC"
-        )
-        # 今日待办 = 未完成且到期 ≤ 今天 + 今天完成的（不回显历史已完成项，避免列表无限膨胀）
-        todos = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT * FROM todos WHERE (done = 0 AND due_date <= ?) "
-                "OR (done = 1 AND substr(COALESCE(completed_at, ''), 1, 10) = ?)" + todo_order,
-                (t, t),
-            ).fetchall()
-        ]
+        todos = list_tasks(conn, today)
         events = [
             dict(r)
             for r in conn.execute(
@@ -60,7 +53,7 @@ def api_overview(req):
         quick_count = conn.execute("SELECT COUNT(*) AS c FROM quick_notes WHERE processed_at IS NULL").fetchone()["c"]
         focus_row = conn.execute(
             "SELECT COALESCE(SUM(minutes), 0) AS m, COUNT(*) AS c FROM focus_sessions "
-            "WHERE substr(started_at, 1, 10) = ?",
+            f"WHERE {FOCUS_DAY} = ?",
             (t,),
         ).fetchone()
         return {
@@ -277,11 +270,11 @@ def _range_totals(conn, start_iso: str, end_iso: str) -> dict:
             (start_iso, end_iso),
         ),
         "focus_minutes": one(
-            "SELECT COALESCE(SUM(minutes), 0) FROM focus_sessions WHERE substr(started_at, 1, 10) BETWEEN ? AND ?",
+            f"SELECT COALESCE(SUM(minutes), 0) FROM focus_sessions WHERE {FOCUS_DAY} BETWEEN ? AND ?",
             (start_iso, end_iso),
         ),
         "focus_sessions": one(
-            "SELECT COUNT(*) FROM focus_sessions WHERE substr(started_at, 1, 10) BETWEEN ? AND ?",
+            f"SELECT COUNT(*) FROM focus_sessions WHERE {FOCUS_DAY} BETWEEN ? AND ?",
             (start_iso, end_iso),
         ),
         "habit_checks": one(
@@ -320,8 +313,8 @@ def api_stats(req):
             "WHERE done = 1 AND substr(COALESCE(completed_at, ''), 1, 10) BETWEEN ? AND ? GROUP BY d"
         )
         focus_min = grouped(
-            "SELECT substr(started_at, 1, 10) d, COALESCE(SUM(minutes), 0) FROM focus_sessions "
-            "WHERE substr(started_at, 1, 10) BETWEEN ? AND ? GROUP BY d"
+            f"SELECT {FOCUS_DAY} d, COALESCE(SUM(minutes), 0) FROM focus_sessions "
+            f"WHERE {FOCUS_DAY} BETWEEN ? AND ? GROUP BY d"
         )
         habit_cnt = grouped(
             "SELECT day d, COUNT(*) FROM habit_checks WHERE day BETWEEN ? AND ? GROUP BY d"
@@ -363,7 +356,7 @@ def api_stats(req):
             "(SELECT COUNT(*) FROM milestones m WHERE m.project_id=p.id AND m.done=1 "
             "AND substr(COALESCE(m.completed_at,''),1,10) BETWEEN ? AND ?) AS milestones_done, "
             "(SELECT COALESCE(SUM(f.minutes),0) FROM focus_sessions f WHERE f.project_id=p.id "
-            "AND substr(f.started_at,1,10) BETWEEN ? AND ?) AS focus_minutes, "
+            f"AND {FOCUS_DAY} BETWEEN ? AND ?) AS focus_minutes, "
             "(SELECT COUNT(*) FROM articles a WHERE a.project_id=p.id "
             "AND substr(a.created_at,1,10) BETWEEN ? AND ?) AS notes_created "
             "FROM projects p ORDER BY p.updated_at DESC",

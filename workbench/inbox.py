@@ -2,6 +2,7 @@
 from __future__ import annotations
 from datetime import date
 from .api import api
+from .tasks import save_task
 from .common import ApiError, check_date, check_time, get_db, like_pattern, now_iso, optional_date, optional_id, require_project, row_of
 
 @api("GET", "/api/quick-notes")
@@ -36,6 +37,7 @@ def quick_note_convert(req):
         raise ApiError(400, "转换目标不合法")
     conn = get_db()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         note = row_of(conn, "quick_notes", nid, "记录")
         if note["processed_at"]:
             raise ApiError(409, "这条记录已经处理过了")
@@ -48,10 +50,11 @@ def quick_note_convert(req):
         custom_priority = req.body.get("priority") if req.body.get("priority") in ("high", "medium", "low") else "medium"
         if target == "todo":
             due = optional_date(req.body.get("due_date", date.today().isoformat()))
-            cur = conn.execute(
-                "INSERT INTO todos (content,priority,due_date,created_at,updated_at,project_id,status,note) VALUES (?,?,?,?,?,?,?,?)",
-                (custom_title or text, custom_priority, due, now, now, project_id, "todo", custom_content if custom_title else ""),
-            )
+            title = custom_title or text
+            task = save_task(conn, {
+                "content": title[:500], "priority": custom_priority, "due_date": due,
+                "project_id": project_id, "note": custom_content or (text if len(title) > 500 else ""),
+            })
         elif target == "article":
             title = custom_title or (" ".join(text.split())[:40] or "未命名笔记")
             cur = conn.execute(
@@ -77,7 +80,7 @@ def quick_note_convert(req):
                 "INSERT INTO milestones (project_id,title,due_date,done,note,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
                 (project_id, text[:200], optional_date(req.body.get("due_date")), 0, text, now, now),
             )
-        target_id = cur.lastrowid
+        target_id = task["id"] if target == "todo" else cur.lastrowid
         conn.execute(
             "UPDATE quick_notes SET converted_type=?,converted_id=?,processed_at=? WHERE id=?",
             (target, target_id, now, nid),

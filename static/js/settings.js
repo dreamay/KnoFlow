@@ -79,7 +79,7 @@ export function openSettings() {
       </section>
       <section class="set-section">
         <div class="set-title">手动导入导出</div>
-        <p class="set-desc">全部内容保存在本机 SQLite 数据库（含知识库挂载目录与内置笔记）。可导出 JSON 备份，或从备份覆盖恢复，失败会自动回滚。</p>
+        <p class="set-desc">JSON 包含业务记录与内置笔记，不含本机文件、快照原件、密钥和审批。恢复前自动备份数据库，导入上限 64 MiB。</p>
         <div class="set-actions"><button class="btn" type="button" id="settingsExport">${I.download}导出 JSON</button><button class="btn" type="button" id="settingsImport">${I.upload}从备份恢复</button><input type="file" id="settingsFile" accept=".json,application/json" hidden></div>
       </section>
       <section class="set-section">
@@ -221,13 +221,16 @@ export function openSettings() {
           const parsed = JSON.parse(await selected.text());
           if (!parsed.data || typeof parsed.data !== 'object') throw new Error('格式不正确');
           const { confirmDialog } = await import('./components.js');
-          if (!await confirmDialog({ title: '从备份恢复', text: '恢复会覆盖当前全部数据，建议先导出当前备份。确定继续吗？', okText: '覆盖并恢复' })) return;
+          const counts = [['projects', '项目'], ['todos', '任务'], ['articles', '笔记'], ['events', '日程']]
+            .map(([key, label]) => `${label} ${parsed.data[key]?.length ?? '缺失'}`).join('、');
+          const text = `将导入${counts}。当前业务数据将被覆盖，待审批操作将清除。恢复前自动保留数据库副本。确定继续吗？`;
+          if (!await confirmDialog({ title: '从备份恢复', text, okText: '覆盖并恢复' })) return;
           await api('POST', '/import', parsed);
           close();
           toast('数据已恢复');
           setTimeout(() => location.reload(), 500);
         } catch (error) {
-          toast(error.message === '格式不正确' ? error.message : '备份文件不合法或恢复失败', 'err');
+          toast(error instanceof SyntaxError ? '备份文件不是有效的 JSON' : error.message, 'err');
         }
       });
     },

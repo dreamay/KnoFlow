@@ -46,15 +46,33 @@ def _project_fields(body: dict, row=None):
     return name, description, category, color, status, target_date, progress, next_action, local_path, preferred_app
 
 
-def _project_summary(conn, row) -> dict:
-    item = dict(row)
-    pid = item["id"]
-    item["task_total"] = conn.execute("SELECT COUNT(*) FROM todos WHERE project_id=?", (pid,)).fetchone()[0]
-    item["task_open"] = conn.execute("SELECT COUNT(*) FROM todos WHERE project_id=? AND status!='done'", (pid,)).fetchone()[0]
-    item["note_count"] = conn.execute("SELECT COUNT(*) FROM articles WHERE project_id=?", (pid,)).fetchone()[0]
-    item["milestone_total"] = conn.execute("SELECT COUNT(*) FROM milestones WHERE project_id=?", (pid,)).fetchone()[0]
-    item["pinned_file_count"] = conn.execute("SELECT COUNT(*) FROM project_files WHERE project_id=?", (pid,)).fetchone()[0]
-    item["version_count"] = conn.execute("SELECT COUNT(*) FROM file_versions WHERE project_id=?", (pid,)).fetchone()[0]
+def _project_summaries(conn, rows):
+    projects = {row["id"]: dict(row) for row in rows}
+    if not projects:
+        return []
+    for table, metric in (("todos", "task_total"), ("articles", "note_count"),
+                          ("milestones", "milestone_total"), ("project_files", "pinned_file_count"),
+                          ("file_versions", "version_count")):
+        extra = ", SUM(status!='done') AS task_open" if table == "todos" else ""
+        for item in projects.values():
+            item[metric] = 0
+        where = " WHERE project_id=?" if len(projects) == 1 else ""
+        params = tuple(projects) if where else ()
+        for row in conn.execute(f"SELECT project_id, COUNT(*) AS n{extra} FROM {table}{where} GROUP BY project_id", params):
+            item = projects.get(row["project_id"])
+            if item is not None:
+                item[metric] = row["n"]
+                if table == "todos":
+                    item["task_open"] = row["task_open"]
+    return [_workspace_info(item) for item in projects.values()]
+
+
+def _project_summary(conn, row):
+    return _project_summaries(conn, [row])[0]
+
+
+def _workspace_info(item):
+    item.setdefault("task_open", 0)
     lp = (item.get("local_path") or "").strip()
     item["local_exists"] = bool(lp and os.path.isdir(os.path.expanduser(lp)))
     item["is_git"] = bool(item["local_exists"] and os.path.exists(os.path.join(os.path.expanduser(lp), ".git")))
@@ -81,7 +99,7 @@ def project_list(req):
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 WHEN 'done' THEN 2 ELSE 3 END, updated_at DESC, id DESC"
-        return {"items": [_project_summary(conn, row) for row in conn.execute(sql, params).fetchall()]}
+        return {"items": _project_summaries(conn, conn.execute(sql, params))}
     finally:
         conn.close()
 

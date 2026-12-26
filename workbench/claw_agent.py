@@ -443,7 +443,9 @@ def stream_claw_turn(body: dict):
 def stream_claw_approval(body: dict):
     body = body or {}
     approval_id = int(body.get("approval_id") or 0)
-    approved = bool(body.get("approved"))
+    approved = body.get("approved")
+    if not isinstance(approved, bool):
+        raise ApiError(400, "请明确选择允许或拒绝")
     if not approval_id:
         raise ApiError(400, "缺少审批记录 ID")
 
@@ -457,10 +459,12 @@ def stream_claw_approval(body: dict):
             raise ApiError(400, "该操作已处理，请勿重复提交")
         state = json.loads(row["state_json"] or "{}")
         session_id = int(row["session_id"])
-        conn.execute(
-            "UPDATE claw_approvals SET status=?, resolved_at=? WHERE id=?",
+        claimed = conn.execute(
+            "UPDATE claw_approvals SET status=?, resolved_at=? WHERE id=? AND status='pending'",
             ("approved" if approved else "rejected", now_iso(), approval_id),
         )
+        if not claimed.rowcount:
+            raise ApiError(409, "该操作已处理，请勿重复提交")
         conn.commit()
     finally:
         conn.close()

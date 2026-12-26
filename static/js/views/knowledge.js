@@ -75,15 +75,22 @@ async function openLocalFile(mountId, rel) {
   paintView();
 }
 
-async function saveLocalFile() {
-  const f = localKB.openFile;
-  if (!f || !localKB.fileDirty || (f.kind !== 'markdown' && f.kind !== 'text')) return;
-  const contentEl = $('#localFileEditor');
-  if (contentEl) f.content = contentEl.value;
-  const res = await api('PUT', '/kb/fs/write', { mount_id: f.mount_id, rel: f.rel, content: f.content });
-  f.size = res.size;
-  f.mtime = res.mtime;
-  localKB.fileDirty = false;
+function saveLocalFile() {
+  if (localKB.saving) return localKB.saving;
+  const file = localKB.openFile;
+  if (!file || !localKB.fileDirty) return;
+  localKB.saving = writeLocalChanges(file).finally(() => { localKB.saving = null; });
+  return localKB.saving;
+}
+
+async function writeLocalChanges(file) {
+  while (localKB.openFile === file && localKB.fileDirty) {
+    const { mount_id, rel, content, revision } = file;
+    const res = await api('PUT', '/kb/fs/write', { mount_id, rel, content, revision });
+    Object.assign(file, { size: res.size, mtime: res.mtime, revision: res.revision });
+    if (localKB.openFile !== file) return;
+    localKB.fileDirty = file.content !== content;
+  }
   const badge = $('#localSaveBadge');
   if (badge) badge.textContent = '已同步到本机';
   toast('已保存到本机文件');
@@ -159,7 +166,7 @@ function localFilePreviewHTML() {
       </div>
       <div class="lkb-preview-actions">
         ${f.kind === 'markdown' ? `<div class="seg"><button type="button" data-act="lkb-file-mode" data-mode="preview" class="${localKB.fileMode === 'preview' ? 'active' : ''}">预览</button><button type="button" data-act="lkb-file-mode" data-mode="edit" class="${localKB.fileMode === 'edit' ? 'active' : ''}">编辑</button></div>` : ''}
-        ${(f.kind === 'markdown' || f.kind === 'text') ? `<button class="btn btn-sm ai-btn" type="button" data-act="lkb-ai-file">${I.sparkle}AI 问此文档</button><button class="btn btn-sm ai-btn" type="button" data-act="lkb-ai-write">${I.sparkle}AI 写作</button><button class="btn btn-sm" type="button" data-act="lkb-save-file">保存</button>` : ''}
+        ${(f.kind === 'markdown' || f.kind === 'text') ? `<button class="btn btn-sm ai-btn" type="button" data-act="lkb-ai-file">${I.sparkle}AI 问此文档</button><button class="btn btn-sm ai-btn" type="button" data-act="lkb-ai-write">${I.sparkle}AI 写作</button><button class="btn btn-sm" type="button" data-act="lkb-save-file">保存</button><button class="btn btn-sm" type="button" data-act="lkb-reload-file">重新读取</button>` : ''}
         <button class="btn btn-primary btn-sm" type="button" data-act="lkb-open-native" data-mount="${f.mount_id}" data-rel="${esc(f.rel)}">用本机应用打开</button>
         <button class="btn btn-sm" type="button" data-act="lkb-reveal-native" data-mount="${f.mount_id}" data-rel="${esc(f.rel)}">访达中显示</button>
         <button class="icon-btn" type="button" data-act="lkb-close-preview" aria-label="关闭预览">${I.x}</button>
@@ -421,8 +428,8 @@ const kb = {
   dirty: false,
   query: '',
   timer: null,
-  saving: false,
-  pending: false,
+  saving: null,
+  revision: 0,
 };
 
 function saveStatus(text) {
@@ -541,32 +548,58 @@ function syncEditor() {
   syncFieldsOnly();
   const preview = $('#notePreview');
   if (preview && kb.mode === 'split') preview.innerHTML = renderMarkdown(kb.current.content);
+  kb.revision++;
   kb.dirty = true;
   saveStatus('等待保存');
   clearTimeout(kb.timer);
   kb.timer = setTimeout(() => guard(saveCurrentNote), 600);
 }
-async function saveCurrentNote() {
-  const note = kb.current;
-  if (!note || !kb.dirty) return;
-  if (kb.saving) { kb.pending = true; return; }
-  kb.saving = true;
-  saveStatus('保存中…');
-  try {
-    syncFieldsOnly();
-    const payload = { title: note.title.trim() || '未命名文档', content: note.content, tags: note.tags, pinned: note.pinned ? 1 : 0, project_id: note.project_id || null, folder_id: note.folder_id || null };
-    const saved = note.id ? (await api('PUT', `/articles/${note.id}`, payload)).item : (await api('POST', '/articles', payload)).item;
-    kb.current = saved;
+function saveCurrentNote() {
+  clearTimeout(kb.timer);
+  if (kb.saving) return kb.saving;
+  if (!kb.current || !kb.dirty) return;
+  kb.saving = writeNoteChanges(kb.current)
+    .catch(error => {
+      saveStatus('保存失败，按 ⌘/Ctrl + S 重试');
+      throw error;
+    })
+    .finally(() => { kb.saving = null; });
+  return kb.saving;
+}
+
+async function writeNoteChanges(note) {
+  // All navigation and manual saves await the same queue, including edits made in flight.
+  while (kb.current === note && kb.dirty) {
+    const revision = kb.revision;
+    saveStatus('保存中…');
+    const payload = {
+      title: note.title.trim() || '未命名文档', content: note.content, tags: note.tags,
+      pinned: note.pinned ? 1 : 0, project_id: note.project_id || null, folder_id: note.folder_id || null,
+    };
+    const { item } = note.id
+      ? await api('PUT', `/articles/${note.id}`, payload)
+      : await api('POST', '/articles', payload);
+    if (kb.current !== note) return;
+    note.id = item.id;
+    if (revision !== kb.revision) continue;
+    Object.assign(note, item);
     kb.dirty = false;
+    kb.list = [note, ...kb.list.filter(n => n.id !== note.id)].sort((a, b) => b.pinned - a.pinned);
     saveStatus('已保存');
-    const [a, f] = await Promise.all([api('GET', '/articles'), api('GET', '/kb/folders')]);
-    kb.list = a.items;
-    kb.folders = f.items;
-  } finally {
-    kb.saving = false;
-    if (kb.pending) { kb.pending = false; await saveCurrentNote(); }
+    const tree = $('#kbTreeContainer');
+    if (tree && localKB.tab === 'builtin') tree.innerHTML = builtinSidebarHTML();
   }
 }
+
+function flushEdits() {
+  return localKB.tab === 'local' ? saveLocalFile() : saveCurrentNote();
+}
+
+window.addEventListener?.('beforeunload', event => {
+  if (!kb.dirty && !localKB.fileDirty) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
 
 function paintView() {
   const isLocal = localKB.tab === 'local';
@@ -606,11 +639,12 @@ function paintView() {
   } else {
     ['noteTitle', 'noteContent', 'noteTags'].forEach((id) => $('#' + id)?.addEventListener('input', syncEditor));
     $('#noteProject')?.addEventListener('change', syncEditor);
-    $('#noteFolder')?.addEventListener('change', async () => { syncEditor(); await saveCurrentNote(); paintView(); });
+    $('#noteFolder')?.addEventListener('change', syncEditor);
   }
 }
 
 export async function renderNotes(params) {
+  await flushEdits();
   await ensureProjects();
   const requestedMount = Number(params?.get('mount_id'));
   const requestedRel = params?.get('rel') || '';
@@ -707,6 +741,7 @@ export async function renderLinks() {
 
 Object.assign(actions, {
   'kb-tab': async (el) => {
+    await flushEdits();
     localKB.tab = el.dataset.tab;
     await renderNotes();
   },
@@ -735,6 +770,8 @@ Object.assign(actions, {
     const m = localKB.mounts.find((x) => x.id === Number(el.dataset.id));
     if (!m) return;
     if (!await confirmDialog({ title: '取消同步目录', text: `确定从工作台移除「${m.name}」吗？你的本机硬盘文件夹和文件完全不会被删除。`, okText: '移除同步' })) return;
+    await saveLocalFile();
+    if (localKB.openFile?.mount_id === m.id) localKB.openFile = null;
     await api('DELETE', `/kb/mounts/${m.id}`);
     toast('已取消同步');
     await loadLocalMounts();
@@ -755,6 +792,7 @@ Object.assign(actions, {
   'lkb-enter': async (el) => {
     const mountId = Number(el.dataset.mount);
     const rel = el.dataset.rel || '';
+    await saveLocalFile();
     localKB.openFile = null;
     await navigateLocal(mountId, rel, true);
   },
@@ -824,6 +862,18 @@ Object.assign(actions, {
     });
   },
   'lkb-save-file': () => saveLocalFile(),
+  'lkb-reload-file': async () => {
+    const file = localKB.openFile;
+    if (!file || localKB.saving) return;
+    if (localKB.fileDirty && !await confirmDialog({
+      title: '重新读取文件', text: '将丢弃当前未保存的修改，请先复制需要保留的草稿。', okText: '放弃草稿并读取',
+    })) return;
+    const res = await api('GET', `/kb/fs/read?mount_id=${file.mount_id}&rel=${encodeURIComponent(file.rel)}`);
+    if (localKB.openFile !== file) return;
+    localKB.openFile = { ...res, mount_id: file.mount_id };
+    localKB.fileDirty = false;
+    paintView();
+  },
   'lkb-close-preview': async () => {
     if (localKB.fileDirty) await saveLocalFile();
     localKB.openFile = null;
@@ -832,8 +882,8 @@ Object.assign(actions, {
 
   /* Built-in note actions */
   'new-note': async () => {
+    await flushEdits();
     localKB.tab = 'builtin';
-    if (kb.dirty) await saveCurrentNote();
     kb.current = { id: null, title: '', content: '', tags: '', pinned: 0, project_id: null, folder_id: null };
     kb.dirty = false;
     paintView();
@@ -854,8 +904,8 @@ Object.assign(actions, {
     kb.current = kb.list.find((n) => n.id === Number(el.dataset.id)) || null;
     paintView();
   },
-  'save-note': () => (localKB.tab === 'local' ? saveLocalFile() : saveCurrentNote()),
-  'flush-note': () => (localKB.tab === 'local' ? saveLocalFile() : saveCurrentNote()),
+  'save-note': flushEdits,
+  'flush-note': flushEdits,
   'note-ai-write': () => {
     if (!kb.current) return;
     syncFieldsOnly();
@@ -866,22 +916,24 @@ Object.assign(actions, {
         kb.current.content = mode === 'replace' ? text : `${kb.current.content ? `${kb.current.content}
 
 ` : ''}${text}`;
+        kb.revision++;
         kb.dirty = true;
         paintView();
-        guard(saveCurrentNote);
-        toast('已写入笔记并自动保存');
+        guard(async () => { await saveCurrentNote(); toast('已写入笔记并自动保存'); });
       },
     });
   },
   'note-mode': (el) => { syncFieldsOnly(); kb.mode = el.dataset.mode; paintView(); },
-  'note-pin': async () => { if (!kb.current) return; kb.current.pinned = kb.current.pinned ? 0 : 1; kb.dirty = true; await saveCurrentNote(); paintView(); },
+  'note-pin': async () => { if (!kb.current) return; kb.current.pinned = kb.current.pinned ? 0 : 1; kb.revision++; kb.dirty = true; await saveCurrentNote(); paintView(); },
   'delete-note': async () => {
+    if (kb.saving) await kb.saving;
     const note = kb.current;
     if (!note) return;
     if (note.id) {
       if (!await confirmDialog({ title: '删除笔记', text: `确定删除「${note.title || '未命名文档'}」吗？` })) return;
       await api('DELETE', `/articles/${note.id}`);
     }
+    clearTimeout(kb.timer);
     kb.current = null;
     kb.dirty = false;
     await renderNotes();

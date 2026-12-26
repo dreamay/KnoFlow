@@ -27,7 +27,7 @@ STATIC_DIR = os.path.join(APP_DIR, "static")
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Workbench/3.0"
+    server_version = "Workbench/3.2"
 
     def log_message(self, fmt, *args):
         try:
@@ -64,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._read_json()
                 self._serve_sse(stream_claw_approval(body))
             elif path.startswith("/api/"):
-                body = self._read_json() if method in ("POST", "PUT") else None
+                body = self._read_json(restoring=path == "/api/import") if method in ("POST", "PUT") else None
                 self._send_json(dispatch_api(method, path, query, body))
             else:
                 self._serve_static(path)
@@ -76,14 +76,16 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._send_json({"error": "服务器内部错误"}, 500)
 
-    def _read_json(self):
+    def _read_json(self, restoring=False):
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
         if length <= 0:
             return {}
-        if length > 2_000_000:
+        if restoring and length > 64 * 1024 * 1024:
+            raise ApiError(413, "备份超过 64 MiB，请使用 SQLite 快照恢复")
+        if not restoring and length > 2_000_000:
             raise ApiError(413, "请求体过大")
         raw = self.rfile.read(length)
         if not raw:

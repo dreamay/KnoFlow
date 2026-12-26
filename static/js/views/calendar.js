@@ -338,7 +338,7 @@ export async function renderCalendar() {
 
   const [eventsData, tasksData] = await Promise.all([
     api('GET', `/events?from=${start}&to=${end}`),
-    api('GET', '/todos?scope=all'),
+    api('GET', `/todos?scope=all&from=${start}&to=${end}`),
   ]);
   remember('events', eventsData.items);
   remember('todos', tasksData.items);
@@ -349,7 +349,7 @@ export async function renderCalendar() {
     byDate.get(event.date).push(event);
   });
   const tasksByDate = new Map();
-  tasksData.items.filter((task) => task.due_date && task.due_date >= start && task.due_date <= end).forEach((task) => {
+  tasksData.items.forEach((task) => {
     if (!tasksByDate.has(task.due_date)) tasksByDate.set(task.due_date, []);
     tasksByDate.get(task.due_date).push(task);
   });

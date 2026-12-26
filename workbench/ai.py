@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 
 from .api import ApiError, api
+from .tasks import save_task
 from .common import check_date, check_time, get_db, now_iso, optional_id
 from .db import get_setting, set_setting
 from .knowledge import collect_local_kb_context
@@ -885,11 +886,11 @@ def ai_quick_capture(req):
         except (TypeError, ValueError):
             est = 25
         note = str(parsed.get("note") or "").strip()[:4000]
-        cur = conn.execute(
-            "INSERT INTO todos (content,priority,due_date,done,created_at,project_id,status,note,estimate_minutes,updated_at) VALUES (?,?,?,0,?,?,'todo',?,?,?)",
-            (title, pri, valid_date, now, proj_id, note, est, now),
-        )
+        task = save_task(conn, {
+            "content": title, "priority": pri, "due_date": valid_date, "project_id": proj_id,
+            "note": note, "estimate_minutes": est,
+        })
         conn.commit()
-        return {"ok": True, "target": "todo", "label": "任务", "summary": f"已创建任务：{title}（截止 {valid_date}）", "id": cur.lastrowid}
+        return {"ok": True, "target": "todo", "label": "任务", "summary": f"已创建任务：{title}（截止 {valid_date}）", "id": task["id"]}
     finally:
         conn.close()

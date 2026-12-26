@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 
+from .tasks import save_task
 from .common import ApiError, check_date, check_time, get_db, now_iso, row_of
 from .project_workspace import (
     TEXT_EXTS,
@@ -18,8 +19,9 @@ from .project_workspace import (
     _safe_join,
 )
 
-APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CLAW_DIR = os.path.join(APP_DIR, "data", "claw")
+from .db import DATA_DIR
+
+CLAW_DIR = os.path.join(DATA_DIR, "claw")
 MEMORY_PATH = os.path.join(CLAW_DIR, "MEMORY.md")
 HEARTBEAT_PATH = os.path.join(CLAW_DIR, "HEARTBEAT.md")
 SKILLS_DIR = os.path.join(CLAW_DIR, "skills")
@@ -844,51 +846,21 @@ def execute_tool(name: str, args: dict) -> dict:
             return {"ok": True, "id": cur.lastrowid, "title": title, "date": ev_date, "start_time": st, "end_time": et}
 
         if name == "create_task":
-            content = str(args.get("content") or "").strip()[:300]
-            if not content:
-                raise ApiError(400, "任务内容不能为空")
-            pri = args.get("priority") if args.get("priority") in ("high", "medium", "low") else "medium"
-            due = check_date(str(args.get("due_date") or "")) if args.get("due_date") else ""
-            focus_date = today if args.get("focus_today") else ""
-            pid = int(args["project_id"]) if args.get("project_id") is not None else None
-            if pid is not None and not conn.execute("SELECT id FROM projects WHERE id=?", (pid,)).fetchone():
-                pid = None
-            try:
-                est = max(0, min(480, int(args.get("estimate_minutes") or 25)))
-            except (TypeError, ValueError):
-                est = 25
-            note = str(args.get("note") or "").strip()[:4000]
-            now = now_iso()
-            cur = conn.execute(
-                "INSERT INTO todos (content,priority,due_date,done,created_at,project_id,status,note,estimate_minutes,focus_date,updated_at) VALUES (?,?,?,0,?,?,'todo',?,?,?,?)",
-                (content, pri, due, now, pid, note, est, focus_date, now),
-            )
+            task = save_task(conn, {
+                "content": args.get("content"), "priority": args.get("priority", "medium"),
+                "due_date": args.get("due_date"), "project_id": args.get("project_id"),
+                "note": args.get("note"), "estimate_minutes": args.get("estimate_minutes", 25),
+                "focus_date": today if args.get("focus_today") else "",
+            })
             conn.commit()
-            return {"ok": True, "id": cur.lastrowid, "content": content, "priority": pri, "due_date": due, "project_id": pid}
+            return {"ok": True, **{k: task[k] for k in ("id", "content", "priority", "due_date", "project_id")}}
 
         if name == "update_task":
-            tid = int(args["task_id"])
-            row = dict(row_of(conn, "todos", tid, "任务"))
-            status = args.get("status") if args.get("status") in ("todo", "doing", "blocked", "done") else row["status"]
-            done = row["done"]
-            if "done" in args:
-                done = 1 if args["done"] else 0
-                status = "done" if done else ("todo" if status == "done" else status)
-            elif status == "done":
-                done = 1
-            elif "status" in args:
-                done = 0
-            pri = args.get("priority") if args.get("priority") in ("high", "medium", "low") else row["priority"]
-            due = check_date(str(args["due_date"])) if args.get("due_date") else row["due_date"]
-            note = str(args["note"])[:4000] if "note" in args else row["note"]
-            now = now_iso()
-            comp = now if done and not row["completed_at"] else (None if not done else row["completed_at"])
-            conn.execute(
-                "UPDATE todos SET done=?,status=?,priority=?,due_date=?,note=?,completed_at=?,updated_at=? WHERE id=?",
-                (done, status, pri, due, note, comp, now, tid),
-            )
+            changes = {k: args[k] for k in ("status", "done", "priority", "due_date", "note") if k in args}
+            task = save_task(conn, changes, int(args["task_id"]))
             conn.commit()
-            return {"ok": True, "id": tid, "content": row["content"], "status": status, "done": bool(done)}
+            return {"ok": True, "id": task["id"], "content": task["content"],
+                    "status": task["status"], "done": bool(task["done"])}
 
         if name == "create_project":
             pname = str(args.get("name") or "").strip()[:120]

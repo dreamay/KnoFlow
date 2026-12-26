@@ -1,11 +1,10 @@
 
 from __future__ import annotations
-from .api import api
+from .api import ApiError, api
 from .common import get_db, get_setting, set_setting
 
 @api("GET", "/api/settings")
 def settings_get(req):
-    from .db import get_setting
     conn = get_db()
     try:
         return {"user_name": get_setting(conn, "user_name", "Dreamsong"), "theme": get_setting(conn, "theme", "light")}
@@ -14,7 +13,6 @@ def settings_get(req):
 
 @api("PUT", "/api/settings")
 def settings_put(req):
-    from .db import get_setting, set_setting
     conn = get_db()
     try:
         if "user_name" in req.body:

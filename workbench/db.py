@@ -5,8 +5,9 @@ import sqlite3
 from datetime import date, datetime
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DB_PATH = os.environ.get("WORKBENCH_DB") or os.path.join(APP_DIR, "data", "workbench.db")
-SCHEMA_VERSION = 8
+DATA_DIR = os.path.abspath(os.environ.get("WORKBENCH_DATA_DIR") or os.path.join(APP_DIR, "data"))
+DB_PATH = os.path.abspath(os.environ.get("WORKBENCH_DB") or os.path.join(DATA_DIR, "workbench.db"))
+SCHEMA_VERSION = 9
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -171,6 +172,7 @@ CREATE TABLE IF NOT EXISTS goals (
 );
 CREATE TABLE IF NOT EXISTS focus_sessions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_key TEXT,
   started_at TEXT NOT NULL,
   ended_at TEXT NOT NULL,
   minutes INTEGER NOT NULL,
@@ -216,11 +218,6 @@ CREATE TABLE IF NOT EXISTS claw_approvals (
 """
 
 SEED_LINKS = [
-    ("Swiftagent", "/Users/dreamsong/code/AIProject/Swiftagent", "银行指标 Q&A Agent（智能问数）", "项目目录"),
-    ("Swiftagent（智能问数）", "/Users/dreamsong/code/AIProject/智能问数/Swiftagent", "智能问数版 Swiftagent：重构设计稿与调研", "项目目录"),
-    ("qas-system", "/Users/dreamsong/code/AIProject/qas-system", "Swiftagent 的 Java 重写工程", "项目目录"),
-    ("deepagent", "/Users/dreamsong/code/AIProject/deepagent", "个人 LangChain + DeepAgents 实验项目", "项目目录"),
-    ("ontology", "/Users/dreamsong/code/AIProject/ontology", "本体建模实验", "项目目录"),
     ("腾讯文档", "https://docs.qq.com", "在线协作文档", "常用网站"),
     ("GitHub", "https://github.com", "代码托管与开源项目", "常用网站"),
     ("WorkBuddy 文档", "https://www.workbuddy.cn/docs/workbuddy/Overview", "使用手册与帮助", "常用网站"),
@@ -263,25 +260,48 @@ def _add_columns(conn: sqlite3.Connection, table: str, definitions: dict[str, st
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
 
-def _backup_if_needed() -> None:
-    if not os.path.exists(DB_PATH) or os.path.getsize(DB_PATH) == 0:
-        return
+def snapshot_database(label: str) -> str:
+    """Copy the last committed state, even while another connection holds a write reservation."""
+    backup_dir = os.path.join(os.path.dirname(DB_PATH), "backups")
+    os.makedirs(backup_dir, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    path = os.path.join(backup_dir, f"workbench-pre-{label}-{stamp}.db")
     source = sqlite3.connect(DB_PATH)
     try:
-        version = source.execute("PRAGMA user_version").fetchone()[0]
-        if version >= SCHEMA_VERSION:
-            return
-        backup_dir = os.path.join(os.path.dirname(DB_PATH), "backups")
-        os.makedirs(backup_dir, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        target_path = os.path.join(backup_dir, f"workbench-pre-v{SCHEMA_VERSION}-{stamp}.db")
-        target = sqlite3.connect(target_path)
+        target = sqlite3.connect(path)
         try:
             source.backup(target)
         finally:
             target.close()
     finally:
         source.close()
+    return path
+
+
+def _backup_if_needed() -> None:
+    if not os.path.exists(DB_PATH) or os.path.getsize(DB_PATH) == 0:
+        return
+    source = sqlite3.connect(DB_PATH)
+    try:
+        version = source.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        source.close()
+    if version > SCHEMA_VERSION:
+        raise RuntimeError("数据库由更高版本的知行台创建，请先升级应用")
+    if version < SCHEMA_VERSION:
+        snapshot_database(f"v{SCHEMA_VERSION}")
+
+
+def _execute_schema(conn, script):
+    # executescript() would commit the pending migration before running DDL.
+    statement = ""
+    for line in script.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            conn.execute(statement)
+            statement = ""
+    if statement.strip():
+        raise ValueError("不完整的迁移语句")
 
 
 def init_db() -> None:
@@ -290,7 +310,8 @@ def init_db() -> None:
     conn = get_db()
     try:
         conn.execute("PRAGMA journal_mode = WAL")
-        conn.executescript(SCHEMA)
+        conn.execute("BEGIN IMMEDIATE")
+        _execute_schema(conn, SCHEMA)
         _add_columns(conn, "todos", {
             "project_id": "INTEGER REFERENCES projects(id) ON DELETE SET NULL",
             "status": "TEXT NOT NULL DEFAULT 'todo'",
@@ -321,12 +342,13 @@ def init_db() -> None:
             "preferred_app": "TEXT NOT NULL DEFAULT 'finder'",
         })
         _add_columns(conn, "focus_sessions", {
+            "session_key": "TEXT",
             "task_id": "INTEGER REFERENCES todos(id) ON DELETE SET NULL",
             "project_id": "INTEGER REFERENCES projects(id) ON DELETE SET NULL",
         })
         conn.execute("UPDATE todos SET status='done' WHERE done=1 AND status='todo'")
         conn.execute("UPDATE todos SET updated_at=created_at WHERE updated_at=''")
-        conn.executescript("""
+        _execute_schema(conn, """
         CREATE INDEX IF NOT EXISTS idx_week_items_week ON week_items(week_key);
         CREATE INDEX IF NOT EXISTS idx_todos_due ON todos(due_date);
         CREATE INDEX IF NOT EXISTS idx_todos_project ON todos(project_id);
@@ -334,6 +356,7 @@ def init_db() -> None:
         CREATE INDEX IF NOT EXISTS idx_todos_status ON todos(status);
         CREATE INDEX IF NOT EXISTS idx_events_date ON events(date);
         CREATE INDEX IF NOT EXISTS idx_events_ext_uid ON events(external_uid);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_focus_session_key ON focus_sessions(session_key);
         CREATE INDEX IF NOT EXISTS idx_focus_started ON focus_sessions(started_at);
         CREATE INDEX IF NOT EXISTS idx_milestones_project ON milestones(project_id);
         CREATE INDEX IF NOT EXISTS idx_articles_project ON articles(project_id);

@@ -13,7 +13,7 @@ def _todo_fields(conn, body, row=None, tid=0):
     content = str(body.get("content", base["content"]) or "").strip()
     if not content:
         raise ApiError(400, "任务内容不能为空")
-    if len(content) > 500:
+    if len(content) > 500 and content != base["content"]:
         raise ApiError(400, "任务内容最多 500 字")
     priority = body.get("priority", base["priority"])
     if priority not in PRIORITIES:
@@ -44,7 +44,8 @@ def _todo_fields(conn, body, row=None, tid=0):
     if estimate < 0 or estimate > 480:
         raise ApiError(400, "预计时长需在 0–480 分钟之间")
     focus_date = optional_date(body.get("focus_date", base["focus_date"]))
-    if focus_date and status != "done":
+    already_focused = base["focus_date"] == focus_date and base["status"] != "done"
+    if focus_date and status != "done" and not already_focused:
         count = conn.execute(
             "SELECT COUNT(*) FROM todos WHERE focus_date=? AND status!='done' AND id<>?",
             (focus_date, tid),
@@ -53,33 +54,33 @@ def _todo_fields(conn, body, row=None, tid=0):
             raise ApiError(400, "每天最多设置三项今日焦点")
     return content, priority, due, done, status, project_id, note, estimate, focus_date, sort_order, completed
 
-@api("GET", "/api/todos")
-def todo_list(req):
-    scope = req.q("scope", "today")
-    today = date.today()
+def list_tasks(conn, today, scope="today", *, query="", project_id=None, status="", start="", end=""):
     clauses, params = [], []
     if scope == "inbox":
         clauses.append("project_id IS NULL AND due_date='' AND status!='done'")
     elif scope == "today":
-        clauses.append("((due_date!='' AND due_date<=? AND status!='done') OR focus_date=? OR (done=1 AND substr(COALESCE(completed_at,''),1,10)=?))")
+        clauses.append("((status!='done' AND ((due_date!='' AND due_date<=?) OR focus_date=?)) OR (done=1 AND substr(completed_at,1,10)=?))")
         params.extend((today.isoformat(), today.isoformat(), today.isoformat()))
     elif scope == "upcoming":
-        clauses.append("due_date>? AND due_date<=? AND status!='done'")
+        clauses.append("due_date>=? AND due_date<=? AND status!='done'")
         params.extend(((today + timedelta(days=1)).isoformat(), (today + timedelta(days=7)).isoformat()))
     elif scope == "done":
         clauses.append("status='done'")
     elif scope != "all":
         raise ApiError(400, "任务视图不合法")
-    query = req.q("q").strip()
+    if start:
+        clauses.append("due_date>=?")
+        params.append(optional_date(start))
+    if end:
+        clauses.append("due_date!='' AND due_date<=?")
+        params.append(optional_date(end))
     if query:
         clauses.append("(content LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\')")
         like = like_pattern(query)
         params.extend((like, like))
-    project_id = optional_id(req.q("project_id"), "项目") if req.q("project_id") else None
     if project_id is not None:
         clauses.append("project_id=?")
         params.append(project_id)
-    status = req.q("status")
     if status:
         if status not in TASK_STATUSES:
             raise ApiError(400, "任务状态不合法")
@@ -89,45 +90,56 @@ def todo_list(req):
     if clauses:
         sql += " WHERE " + " AND ".join("(" + clause + ")" for clause in clauses)
     sql += " ORDER BY done ASC, (focus_date='') ASC, CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, CASE WHEN due_date='' THEN 1 ELSE 0 END, due_date ASC, sort_order ASC, id DESC"
+    return [dict(row) for row in conn.execute(sql, params)]
+
+
+@api("GET", "/api/todos")
+def todo_list(req):
     conn = get_db()
     try:
-        return {"items": [dict(row) for row in conn.execute(sql, params).fetchall()]}
+        return {"items": list_tasks(
+            conn, date.today(), req.q("scope", "today"), query=req.q("q").strip(),
+            project_id=optional_id(req.q("project_id"), "项目"), status=req.q("status"),
+            start=req.q("from"), end=req.q("to"),
+        )}
     finally:
         conn.close()
+
+
+def save_task(conn, body, tid=None):
+    """Reserve the write before reading focus counts. The caller commits the whole use case."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    row = row_of(conn, "todos", tid, "任务") if tid is not None else None
+    fields = _todo_fields(conn, body, row, tid or 0)
+    now = now_iso()
+    if row is None:
+        cur = conn.execute(
+            "INSERT INTO todos (content,priority,due_date,done,status,project_id,note,estimate_minutes,"
+            "focus_date,sort_order,completed_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (*fields, now, now),
+        )
+        tid = cur.lastrowid
+    else:
+        conn.execute(
+            "UPDATE todos SET content=?,priority=?,due_date=?,done=?,status=?,project_id=?,note=?,"
+            "estimate_minutes=?,focus_date=?,sort_order=?,completed_at=?,updated_at=? WHERE id=?",
+            (*fields, now, tid),
+        )
+    return dict(row_of(conn, "todos", tid, "任务"))
+
 
 @api("POST", "/api/todos")
-def todo_create(req):
-    conn = get_db()
-    try:
-        fields = _todo_fields(conn, req.body)
-        content, priority, due, done, status, project_id, note, estimate, focus_date, sort_order, completed = fields
-        now = now_iso()
-        cur = conn.execute(
-            "INSERT INTO todos (content,priority,due_date,done,created_at,completed_at,project_id,status,note,estimate_minutes,focus_date,sort_order,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (content, priority, due, done, now, completed, project_id, status, note, estimate, focus_date, sort_order, now),
-        )
-        conn.commit()
-        return {"item": dict(row_of(conn, "todos", cur.lastrowid, "任务"))}
-    finally:
-        conn.close()
-
 @api("PUT", "/api/todos/<int:tid>")
-def todo_update(req):
-    tid = int(req.p("tid"))
+def todo_save(req):
     conn = get_db()
     try:
-        row = row_of(conn, "todos", tid, "任务")
-        fields = _todo_fields(conn, req.body, row, tid)
-        content, priority, due, done, status, project_id, note, estimate, focus_date, sort_order, completed = fields
-        conn.execute(
-            "UPDATE todos SET content=?,priority=?,due_date=?,done=?,completed_at=?,project_id=?,status=?,note=?,estimate_minutes=?,focus_date=?,sort_order=?,updated_at=? WHERE id=?",
-            (content, priority, due, done, completed, project_id, status, note, estimate, focus_date, sort_order, now_iso(), tid),
-        )
+        tid = int(req.p("tid")) if "tid" in req.params else None
+        item = save_task(conn, req.body, tid)
         conn.commit()
-        return {"item": dict(row_of(conn, "todos", tid, "任务"))}
+        return {"item": item}
     finally:
         conn.close()
-
 
 
 @api("DELETE", "/api/todos/<int:tid>")

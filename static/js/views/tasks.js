@@ -4,7 +4,11 @@ import { confirmDialog, emptyHTML, openModal, pageHead, toast } from '../compone
 import { aiQuickFillHTML, bindAIQuickFill } from '../ai.js';
 import { startFocus } from '../focus.js';
 
-export async function ensureProjects(){if(!cache.projects.size)cacheProjects((await api('GET','/projects')).items);return cache.projects;}
+export async function ensureProjects() {
+  if (!cache.projectsComplete) cacheProjects((await api('GET', '/projects')).items, true);
+  return cache.projects;
+}
+
 export function taskDueHTML(task){if(!task.due_date)return '未安排';if(task.done)return fmtCN(task.due_date);const today=todayStr();if(task.due_date<today)return `逾期 ${diffDays(task.due_date,today)} 天`;if(task.due_date===today)return '今天';return `${fmtCN(task.due_date)} ${weekdayCN(task.due_date)}`;}
 export function taskRowHTML(task,options={}){const project=cache.projects.get(task.project_id);return `<div class="task-row ${task.done?'is-done':''}" data-id="${task.id}">${options.focusNumber?`<span class="focus-number">${String(options.focusNumber).padStart(2,'0')}</span>`:''}<button class="task-check" type="button" data-act="toggle-task" data-id="${task.id}" data-done="${task.done}" aria-label="${task.done?'标记未完成':'完成任务'}">${I.check}</button><div class="task-main" data-act="edit-task" data-id="${task.id}"><div class="task-title">${esc(task.content)}</div><div class="task-meta"><span class="priority ${esc(task.priority)}">${PRI[task.priority]||'中'}优先级</span><span>${esc(taskDueHTML(task))}</span>${project?`<span>${esc(project.name)}</span>`:''}${task.estimate_minutes?`<span>${task.estimate_minutes} 分钟</span>`:''}</div></div><div class="task-actions">${options.focus?`<button class="icon-btn" type="button" data-act="start-task-focus" data-id="${task.id}" title="开始专注" aria-label="开始专注：${esc(task.content)}">${I.timer}</button><button class="icon-btn" type="button" data-act="remove-focus" data-id="${task.id}" title="移出今日焦点">${I.x}</button>`:''}<button class="icon-btn" type="button" data-act="edit-task" data-id="${task.id}" title="编辑">${I.edit}</button><button class="icon-btn danger" type="button" data-act="delete-task" data-id="${task.id}" title="删除">${I.trash}</button></div></div>`;}
 
@@ -21,7 +25,22 @@ export async function openTaskModal(task=null,defaults={}){
     onMount(element,close){if(isNew){bindAIQuickFill(element,'task',(d)=>{if(d.content)$('#taskContent',element).value=String(d.content).slice(0,500);if(d.project_id)$('#taskProject',element).value=String(d.project_id);if(d.status&&STATUS[d.status])$('#taskStatus',element).value=d.status;if(d.priority&&PRI[d.priority])$('#taskPriority',element).value=d.priority;if(d.due_date&&/^\d{4}-\d{2}-\d{2}$/.test(d.due_date))$('#taskDue',element).value=d.due_date;if(d.estimate_minutes!=null&&!Number.isNaN(Number(d.estimate_minutes)))$('#taskEstimate',element).value=Math.max(0,Math.min(480,Number(d.estimate_minutes)));if(d.focus_date&&/^\d{4}-\d{2}-\d{2}$/.test(d.focus_date))$('#taskFocus',element).value=d.focus_date;if(d.note!==undefined)$('#taskNote',element).value=String(d.note||'').slice(0,4000);});}$('#taskSave',element).addEventListener('click',(event)=>submitGuard(event.currentTarget,async()=>{const content=$('#taskContent',element).value.trim();if(!content){toast('请填写任务内容','err');return;}const payload={content,project_id:$('#taskProject',element).value||null,status:$('#taskStatus',element).value,priority:$('#taskPriority',element).value,due_date:$('#taskDue',element).value,estimate_minutes:Number($('#taskEstimate',element).value),focus_date:$('#taskFocus',element).value,note:$('#taskNote',element).value};if(isNew)await api('POST','/todos',payload);else await api('PUT',`/todos/${task.id}`,payload);close();toast(isNew?'任务已创建':'任务已保存');await refresh();}));const del=$('#taskDelete',element);if(del)del.addEventListener('click',()=>guard(async()=>{if(!await confirmDialog({title:'删除任务',text:`确定删除“${task.content}”吗？`}))return;await api('DELETE',`/todos/${task.id}`);close();toast('任务已删除');await refresh();}));}});
 }
 
-function taskGroups(items){const today=todayStr(),open=items.filter((t)=>!t.done);const groups=[];const add=(title,list)=>{if(list.length)groups.push(`<section class="task-group"><h2 class="task-group-title">${title} <span class="count">${list.length}</span></h2><div class="card task-list">${list.map((task)=>taskRowHTML(task)).join('')}</div></section>`);};add('已逾期',open.filter((t)=>t.due_date&&t.due_date<today));add('今天',open.filter((t)=>t.due_date===today||t.focus_date===today));add('接下来',open.filter((t)=>!t.due_date||t.due_date>today));add('已完成',items.filter((t)=>t.done));return groups.join('')||`<div class="card">${emptyHTML(I.check,'当前视图没有任务')}</div>`;}
+function taskGroups(items) {
+  const today = todayStr();
+  const groups = { '已逾期': [], '今天': [], '接下来': [], '已完成': [] };
+  for (const task of items) {
+    if (task.done) groups['已完成'].push(task);
+    else if (task.due_date && task.due_date < today) groups['已逾期'].push(task);
+    else if (task.due_date === today || task.focus_date === today) groups['今天'].push(task);
+    else groups['接下来'].push(task);
+  }
+  return Object.entries(groups).filter(([, rows]) => rows.length).map(([title, rows]) => `
+    <section class="task-group">
+      <h2 class="task-group-title">${title} <span class="count">${rows.length}</span></h2>
+      <div class="card task-list">${rows.map(task => taskRowHTML(task)).join('')}</div>
+    </section>`).join('') || `<div class="card">${emptyHTML(I.check, '当前视图没有任务')}</div>`;
+}
+
 function boardHTML(items){return `<div class="kanban">${Object.entries(STATUS).map(([status,label])=>{const list=items.filter((task)=>task.status===status);return `<section class="kanban-col"><div class="kanban-head"><span>${label}</span><span class="count">${list.length}</span></div>${list.map((task)=>`<article class="kanban-card" data-act="edit-task" data-id="${task.id}"><div class="task-title">${esc(task.content)}</div><div class="task-meta"><span>${PRI[task.priority]}优先级</span><span>${esc(taskDueHTML(task))}</span></div><div class="kanban-actions">${status!=='done'?`<button class="btn" type="button" data-act="cycle-task" data-id="${task.id}" data-status="${status}">${status==='todo'?'开始':status==='doing'?'完成':'继续'}</button>`:'<button class="btn" type="button" data-act="cycle-task" data-id="'+task.id+'" data-status="done">重新打开</button>'}</div></article>`).join('')}</section>`;}).join('')}</div>`;}
 
 export async function renderTasks(){

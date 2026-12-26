@@ -5,6 +5,9 @@ import os
 import re
 import subprocess
 import sys
+import shutil
+import tempfile
+import threading
 import webbrowser
 from datetime import datetime
 from .api import api
@@ -290,6 +293,13 @@ def kb_fs_create_file(req):
     return {"ok": True, "name": name, "rel": child_rel, "mount_id": mount["id"]}
 
 
+_FILE_WRITE_LOCK = threading.Lock()
+
+
+def _file_revision(st):
+    return f"{st.st_ino}-{st.st_mtime_ns}-{st.st_size}"
+
+
 @api("GET", "/api/kb/fs/read")
 def kb_fs_read(req):
     mid = optional_id(req.q("mount_id"), "知识库目录")
@@ -319,10 +329,12 @@ def kb_fs_read(req):
             raise ApiError(400, "文件超过 1MB，请使用本机应用程序打开")
         try:
             with open(target_file, "r", encoding="utf-8") as fh:
+                st = os.fstat(fh.fileno())
                 content = fh.read()
         except UnicodeDecodeError:
             return {"kind": "binary", "name": name, "rel": norm_rel, "abs_path": target_file, "size": st.st_size, "mtime": mtime, "ext": ext.lstrip(".").upper() or "FILE"}
         return {
+            "revision": _file_revision(st),
             "kind": "markdown" if ext in (".md", ".markdown") else "text",
             "name": name,
             "rel": norm_rel,
@@ -342,7 +354,7 @@ def kb_fs_write(req):
         raise ApiError(400, "缺少 mount_id")
     rel = str(req.body.get("rel") or "")
     content = str(req.body.get("content") or "")
-    if len(content) > 1_000_000:
+    if len(content.encode("utf-8")) > 1_000_000:
         raise ApiError(400, "内容过大")
     conn = get_db()
     try:
@@ -351,13 +363,27 @@ def kb_fs_write(req):
         conn.close()
     if not os.path.isfile(target_file):
         raise ApiError(404, "文件不存在")
+    revision = req.body.get("revision")
     try:
-        with open(target_file, "w", encoding="utf-8") as fh:
-            fh.write(content)
+        with _FILE_WRITE_LOCK:
+            fd, staging = tempfile.mkstemp(dir=os.path.dirname(target_file))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(content)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                shutil.copymode(target_file, staging)
+                if revision is not None and revision != _file_revision(os.stat(target_file)):
+                    raise ApiError(409, "文件已在其他地方修改。请先复制当前草稿，再重新打开文件合并修改")
+                os.replace(staging, target_file)
+                st = os.stat(target_file)
+            finally:
+                if os.path.exists(staging):
+                    os.unlink(staging)
     except OSError as exc:
         raise ApiError(500, f"写入文件失败：{exc}")
-    st = os.stat(target_file)
-    return {"ok": True, "rel": norm_rel, "size": st.st_size, "mtime": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds")}
+    return {"ok": True, "rel": norm_rel, "size": st.st_size, "revision": _file_revision(st),
+            "mtime": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds")}
 
 
 @api("POST", "/api/kb/fs/open")

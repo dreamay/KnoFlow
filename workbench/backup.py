@@ -1,6 +1,7 @@
 from __future__ import annotations
 from datetime import date, datetime
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -9,9 +10,12 @@ import time
 from .api import api
 from .common import ApiError, get_db, get_setting, now_iso, set_setting
 
-APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_BACKUP_DIR = os.path.join(APP_DIR, "data", "backups")
+from .db import DATA_DIR, snapshot_database
+
+DEFAULT_BACKUP_DIR = os.path.join(DATA_DIR, "backups")
 _BACKUP_THREAD_STARTED = False
+_BACKUP_LOCK = threading.Lock()
+EXPORT_VERSION = 7
 
 EXPORT_TABLES = {
     "projects": ["id", "name", "description", "category", "color", "status", "target_date", "progress", "next_action", "local_path", "preferred_app", "created_at", "updated_at"],
@@ -29,14 +33,14 @@ EXPORT_TABLES = {
     "week_items": ["id", "week_key", "title", "status", "progress", "note", "created_at", "updated_at"],
     "events": ["id", "title", "date", "start_time", "end_time", "category", "location", "note", "created_at", "updated_at", "project_id", "external_uid", "external_calendar"],
     "goals": ["id", "title", "description", "category", "target_date", "progress", "status", "created_at", "updated_at"],
-    "focus_sessions": ["id", "started_at", "ended_at", "minutes", "label", "created_at", "task_id", "project_id"],
+    "focus_sessions": ["id", "session_key", "started_at", "ended_at", "minutes", "label", "created_at", "task_id", "project_id"],
     "week_reviews": ["week_key", "wins", "improvements", "next_focus", "updated_at"],
     "claw_sessions": ["id", "title", "kind", "created_at", "updated_at"],
     "claw_messages": ["id", "session_id", "role", "content", "steps_json", "created_at"],
 }
 
 TABLE_CLEAR_ORDER = [
-    "claw_messages", "claw_sessions", "habit_checks", "focus_sessions", "milestones", "project_files", "file_versions", "todos", "quick_notes", "links", "articles",
+    "claw_approvals", "claw_messages", "claw_sessions", "habit_checks", "focus_sessions", "milestones", "project_files", "file_versions", "todos", "quick_notes", "links", "articles",
     "kb_folders", "kb_mounts", "events", "projects", "habits", "week_items", "goals", "week_reviews",
 ]
 
@@ -65,7 +69,21 @@ def _backup_config(conn) -> dict:
     }
 
 
+def _daily_files(directory):
+    return sorted(
+        (name for name in os.listdir(directory)
+         if re.fullmatch(r"workbench-\d{4}-\d{2}-\d{2}\.db", name)
+         and os.path.isfile(os.path.join(directory, name))),
+        reverse=True,
+    )
+
+
 def perform_sqlite_backup(force: bool = False) -> dict:
+    with _BACKUP_LOCK:
+        return _perform_sqlite_backup(force)
+
+
+def _perform_sqlite_backup(force: bool) -> dict:
     conn = get_db()
     try:
         cfg = _backup_config(conn)
@@ -86,21 +104,21 @@ def perform_sqlite_backup(force: bool = False) -> dict:
             dst.close()
         os.replace(tmp_path, dest_path)
 
-        snaps = sorted(
-            [f for f in os.listdir(target_dir) if f.startswith("workbench-") and f.endswith(".db")],
-            reverse=True,
-        )
-        for old in snaps[cfg["keep_days"]:]:
+        previous = [name for name in _daily_files(target_dir) if name != dest_name]
+        for old in previous[cfg["keep_days"] - 1:]:
             try:
                 os.remove(os.path.join(target_dir, old))
             except OSError:
                 pass
+        snaps = _daily_files(target_dir)
+        if dest_name not in snaps:
+            raise ApiError(500, "未找到刚写入的备份，请检查备份目录")
 
         ts = datetime.now().isoformat(timespec="seconds")
         set_setting(conn, "auto_backup_last_at", ts)
         set_setting(conn, "auto_backup_last_file", dest_path)
         conn.commit()
-        return {"ok": True, "file": dest_path, "time": ts, "count": min(len(snaps), cfg["keep_days"])}
+        return {"ok": True, "file": dest_path, "time": ts, "count": len(snaps)}
     finally:
         conn.close()
 
@@ -132,10 +150,7 @@ def api_backup_auto_get(req):
         target_dir = os.path.expanduser(cfg["dir"])
         files = []
         if os.path.isdir(target_dir):
-            files = sorted(
-                [f for f in os.listdir(target_dir) if f.startswith("workbench-") and f.endswith(".db")],
-                reverse=True,
-            )[:14]
+            files = _daily_files(target_dir)
         cfg["files"] = files
         return cfg
     finally:
@@ -196,13 +211,14 @@ def api_backup_run_now(req):
 def api_export(req):
     conn = get_db()
     try:
+        conn.execute("BEGIN")
         data = {}
         for table in TABLE_INSERT_ORDER:
             rows = conn.execute(f"SELECT * FROM {table}").fetchall()
             data[table] = [dict(r) for r in rows]
         return {
             "app": "personal-workbench",
-            "version": 6,
+            "version": EXPORT_VERSION,
             "exported_at": now_iso(),
             "data": data,
             "settings": {
@@ -214,19 +230,40 @@ def api_export(req):
         conn.close()
 
 
+def _validated_backup(body):
+    version = body.get("version")
+    if body.get("app") != "personal-workbench" or version not in (6, EXPORT_VERSION):
+        raise ApiError(400, "无法识别工作台备份或备份版本不受支持")
+    data = body.get("data")
+    settings = body.get("settings")
+    if not isinstance(data, dict) or not isinstance(settings, dict):
+        raise ApiError(400, "备份缺少数据或设置")
+    required = set(EXPORT_TABLES)
+    # The original v6 export predates Claw. Its two tables must be absent together.
+    if version == 6 and not {"claw_sessions", "claw_messages"}.intersection(data):
+        required -= {"claw_sessions", "claw_messages"}
+    if set(data) != required:
+        raise ApiError(400, "备份表不完整或包含未知数据，已取消恢复")
+    for table, rows in data.items():
+        if not isinstance(rows, list):
+            raise ApiError(400, f"备份中 {table} 格式不正确")
+        columns = set(EXPORT_TABLES[table])
+        if version == 6 and table == "focus_sessions":
+            columns.remove("session_key")
+        for row in rows:
+            if not isinstance(row, dict) or set(row) != columns:
+                raise ApiError(400, f"备份中 {table} 字段不完整或不受支持")
+    return data, settings
+
+
 @api("POST", "/api/import")
 def api_import(req):
-    body = req.body
-    data = body.get("data") if isinstance(body, dict) else None
-    if not isinstance(data, dict):
-        raise ApiError(400, "备份数据格式不正确（缺少 data 字段）")
-    if not any(k in data for k in EXPORT_TABLES):
-        raise ApiError(400, "不是有效的工作台备份文件")
-    settings = body.get("settings") if isinstance(body.get("settings"), dict) else {}
-
+    data, settings = _validated_backup(req.body)
     conn = get_db()
     try:
-        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("BEGIN IMMEDIATE")
+        snapshot_database("import")
+        conn.execute("PRAGMA defer_foreign_keys = ON")
         for table in TABLE_CLEAR_ORDER:
             conn.execute(f"DELETE FROM {table}")
         conn.execute(
@@ -235,25 +272,11 @@ def api_import(req):
         )
         imported = {}
         for table in TABLE_INSERT_ORDER:
-            rows = data.get(table)
-            if rows is None:
-                imported[table] = 0
-                continue
-            if not isinstance(rows, list):
-                raise ApiError(400, f"备份中 {table} 格式不正确")
+            rows = data.get(table, [])
             cols = EXPORT_TABLES[table]
-            count = 0
-            for row in rows:
-                if not isinstance(row, dict):
-                    raise ApiError(400, f"备份中 {table} 数据不合法")
-                use = [c for c in cols if c in row]
-                if not use:
-                    continue
-                sql = f"INSERT INTO {table} ({','.join(use)}) VALUES ({','.join('?' * len(use))})"
-                conn.execute(sql, [row.get(c) for c in use])
-                count += 1
-            imported[table] = count
-        conn.execute("PRAGMA foreign_keys = ON")
+            sql = f"INSERT INTO {table} ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})"
+            conn.executemany(sql, ([row.get(c) for c in cols] for row in rows))
+            imported[table] = len(rows)
         fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
         if fk_errors:
             raise ApiError(400, "导入失败：备份中存在无效的关联引用")
@@ -268,7 +291,7 @@ def api_import(req):
     except ApiError:
         conn.rollback()
         raise
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, OverflowError) as exc:
         conn.rollback()
         raise ApiError(400, f"导入失败：数据与表结构不匹配（{exc}）")
     finally:

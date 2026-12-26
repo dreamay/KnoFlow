@@ -553,7 +553,7 @@ export async function renderProjects() {
     return;
   }
   const data = await api('GET', '/projects');
-  cacheProjects(data.items);
+  cacheProjects(data.items, true);
   const active = data.items.filter((p) => p.status === 'active');
   $('#view').innerHTML = `${pageHead('项目', '每个项目都有明确的下一步、本机目录与版本记录', `<button class="btn btn-primary" data-act="new-project" type="button">${I.plus}新建项目</button>`)}
     <div class="stats-grid">

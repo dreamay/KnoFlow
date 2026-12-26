@@ -66,7 +66,10 @@ export const state = {
 };
 export const cache = { todos:new Map(), projects:new Map(), links:new Map(), habits:new Map(), goals:new Map(), events:new Map(), weekItems:new Map(), milestones:new Map() };
 export function remember(kind, items) { const map=new Map(); (items||[]).forEach((item)=>map.set(item.id,item)); cache[kind]=map; }
-export function cacheProjects(items) { cache.projects=new Map((items||[]).map((item)=>[item.id,item])); }
+export function cacheProjects(items, complete = false) {
+  cache.projects = new Map(items.map(item => [item.id, item]));
+  cache.projectsComplete = complete;
+}
 export const routes = {};
 export const actions = {};
 export const forms = {};

@@ -1,4 +1,4 @@
-import { $, I, esc, refresh, renderMarkdown } from './core.js';
+import { $, I, cache, esc, refresh, renderMarkdown } from './core.js';
 import { api } from './api.js';
 import { toast } from './components.js';
 import { ensureAIConfigured } from './ai.js';
@@ -383,6 +383,7 @@ async function runStream(url, payload) {
       renderDrawer();
     }
     if (anyMutated) {
+      cache.projectsComplete = false;
       refresh().catch(() => {});
     }
   }
