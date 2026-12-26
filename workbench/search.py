@@ -19,7 +19,7 @@ def global_search(req):
     try:
         definitions = {
             "todos": ("SELECT * FROM todos WHERE content LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\' ORDER BY done ASC,id DESC LIMIT 5", 2),
-            "articles": ("SELECT * FROM articles WHERE title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' ORDER BY pinned DESC,updated_at DESC LIMIT 5", 3),
+            "articles": ("SELECT id,title,updated_at FROM articles WHERE title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\' ORDER BY pinned DESC,updated_at DESC LIMIT 5", 3),
             "sparks": ("SELECT * FROM quick_notes WHERE content LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 5", 1),
             "links": ("SELECT * FROM links WHERE name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\' ORDER BY sort_order ASC,id ASC LIMIT 7", 3),
             "events": ("SELECT * FROM events WHERE title LIKE ? ESCAPE '\\' OR location LIKE ? ESCAPE '\\' OR note LIKE ? ESCAPE '\\' ORDER BY date DESC,start_time ASC LIMIT 5", 3),
@@ -30,7 +30,8 @@ def global_search(req):
         }
         for kind, (sql, count) in definitions.items():
             result[kind] = [dict(row) for row in conn.execute(sql, (like,) * count).fetchall()]
-        result["local_files"] = search_local_kb(conn, query, limit=6)
+        if req.q("local") != "0":
+            result["local_files"] = search_local_kb(conn, query, limit=6)
         return result
     finally:
         conn.close()

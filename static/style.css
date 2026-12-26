@@ -1459,3 +1459,20 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+/* Browser pairing, activity and local backup controls */
+.platform-list { max-height: 210px; overflow: auto; font-size: 13px; color: var(--text-2); }
+.platform-list:not(:empty), .platform-path:not(:empty) { margin-top: 12px; }
+.platform-list > div, .companion header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.platform-list > div { border-bottom: 1px solid var(--line); padding: 9px 0; }
+.platform-list span, .platform-path, .companion p { overflow-wrap: anywhere; }
+.platform-list button { flex: none; }
+.companion main { width: min(680px, 100%); padding: clamp(16px, 4vw, 32px); margin: auto; }
+.companion .card { padding: 22px; margin: 16px 0; }
+.companion h1 { font-size: 24px; }
+.companion h2 { font-size: 17px; margin-bottom: 8px; }
+.companion label, .companion p { display: block; margin: 12px 0; line-height: 1.6; }
+.companion input { margin-top: 6px; }
+.companion #tasks label { display: flex; gap: 12px; align-items: baseline; overflow-wrap: anywhere; }
+.companion input[type=checkbox] { accent-color: var(--accent); }
+.companion #status { color: var(--accent-ink); }

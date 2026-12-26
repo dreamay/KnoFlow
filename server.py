@@ -10,32 +10,39 @@ import os
 import sys
 import threading
 import time
-import traceback
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from workbench import routes  # noqa: F401
+from workbench.access import access, validate_request
 from workbench.ai import stream_ai_assist
 from workbench.api import ApiError, dispatch_api
 from workbench.backup import start_auto_backup_loop
 from workbench.claw_agent import start_claw_heartbeat_loop, stream_claw_approval, stream_claw_turn
-from workbench.db import DB_PATH, get_db, init_db
+from workbench.db import get_db, init_db
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Workbench/3.2"
+    server_version = "Workbench/3.3"
 
     def log_message(self, fmt, *args):
-        try:
-            status = args[1] if len(args) > 1 else ""
-            if str(status).startswith(("4", "5")):
-                sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
-        except Exception:
-            pass
+        # BaseHTTPRequestHandler logs the entire URL, including search strings.
+        pass
+
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        super().end_headers()
+
+    def send_response(self, code, message=None):
+        if getattr(self, "api_path", None):
+            access.record(self.command, self.api_path, code, self.remote)
+        super().send_response(code, message)
 
     def do_GET(self):
         self._dispatch("GET")
@@ -53,7 +60,10 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = urllib.parse.unquote(parsed.path)
         query = {key: values[-1] for key, values in urllib.parse.parse_qs(parsed.query).items()}
+        self.api_path = path if path.startswith("/api/") else None
+        self.remote = self.client_address[0] != "127.0.0.1"
         try:
+            self.remote = validate_request(self, method, path)
             if method == "POST" and path == "/api/ai/stream":
                 body = self._read_json()
                 self._serve_sse(stream_ai_assist(body))
@@ -67,13 +77,13 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._read_json(restoring=path == "/api/import") if method in ("POST", "PUT") else None
                 self._send_json(dispatch_api(method, path, query, body))
             else:
-                self._serve_static(path)
+                self._serve_static("/companion.html" if self.remote and path in ("/", "/index.html") else path)
         except ApiError as exc:
             self._send_json({"error": exc.message}, exc.status)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception:
-            traceback.print_exc()
+            sys.stderr.write("知行台请求处理异常，请查看设置中的操作记录\n")
             self._send_json({"error": "服务器内部错误"}, 500)
 
     def _read_json(self, restoring=False):
@@ -91,7 +101,10 @@ class Handler(BaseHTTPRequestHandler):
         if not raw:
             return {}
         try:
-            return json.loads(raw.decode("utf-8"))
+            body = json.loads(raw.decode("utf-8"))
+            if not isinstance(body, dict):
+                raise ApiError(400, "请求体应为 JSON 对象")
+            return body
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise ApiError(400, "请求体不是合法的 JSON")
 
@@ -115,8 +128,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
             except Exception:
                 pass
-        except Exception as exc:
-            err = f"data: {json.dumps({'error': f'流式输出异常：{exc}'}, ensure_ascii=False)}\n\n".encode("utf-8")
+        except Exception:
+            err = f"data: {json.dumps({'error': '流式输出中断，请稍后重试'}, ensure_ascii=False)}\n\n".encode("utf-8")
             try:
                 self.wfile.write(err)
                 self.wfile.flush()
@@ -237,9 +250,8 @@ def main():
     url = f"http://{url_host}:{port}"
     print("知行台 · KnoFlow 已启动", flush=True)
     print(f"  访问地址: {url}", flush=True)
-    print(f"  数据文件: {DB_PATH}", flush=True)
     if args.host == "0.0.0.0":
-        print("  已允许局域网访问（手机 / 其他电脑可用本机 IP 访问）", flush=True)
+        print("  局域网浏览器需配对，请在本机「设置与数据」生成配对码", flush=True)
     print("  按 Ctrl+C 停止", flush=True)
     if args.open:
         try:

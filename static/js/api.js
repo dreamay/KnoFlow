@@ -2,26 +2,35 @@ import { toast } from './components.js';
 
 export async function api(method, path, body) {
   const options = { method, headers: {} };
-  if (body !== undefined) {
+  if (body !== undefined || method === 'POST' || method === 'PUT') {
     options.headers['Content-Type'] = 'application/json';
-    options.body = JSON.stringify(body);
+    options.body = JSON.stringify(body ?? {});
   }
   let response;
-  try {
-    response = await fetch('/api' + path, options);
-  } catch (error) {
-    throw new Error('无法连接本地服务，请确认 server.py 正在运行');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const canRetry = method === 'GET' && attempt === 0;
+    try {
+      response = await fetch('/api' + path, options);
+      if (!canRetry || ![502, 503, 504].includes(response.status)) break;
+    } catch (error) {
+      if (!canRetry) throw new Error('无法连接工作台服务，请检查网络和服务状态');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  let data = null;
-  try { data = await response.json(); } catch (error) { data = null; }
-  if (!response.ok) throw new Error((data && data.error) || `请求失败（${response.status}）`);
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error(`服务响应不完整（${response.status}），请稍后重试`);
+  }
+  if (!response.ok) throw new Error(data?.error || `请求失败（${response.status}）`);
   return data;
 }
 
 export async function guard(function_) {
-  try { return await function_(); }
-  catch (error) {
-    console.error(error);
+  try {
+    return await function_();
+  } catch (error) {
     toast(error.message || '操作失败', 'err');
     return undefined;
   }
@@ -30,8 +39,12 @@ export async function guard(function_) {
 export async function submitGuard(button, function_) {
   if (button.disabled) return;
   button.disabled = true;
-  const original = button.textContent;
+  const original = Array.from(button.childNodes);
   button.textContent = '处理中…';
-  try { await guard(function_); }
-  finally { button.disabled = false; button.textContent = original; }
+  try {
+    await guard(function_);
+  } finally {
+    button.disabled = false;
+    button.replaceChildren(...original);
+  }
 }

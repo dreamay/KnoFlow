@@ -44,9 +44,12 @@ test('saving during another save retains latest revision and avoids fetching all
   fields['#noteContent'] = field;
   fields['#noteSaveState'] = badge;
   globalThis.fetch = async (path, options) => {
-    if (path === '/api/articles' && options.method === 'GET') {
+    if (path === '/api/articles/1' && options.method === 'GET') {
+      return reply({item:{id:1,title:'Note',content:'initial',tags:'',folder_id:null}});
+    }
+    if (path === '/api/articles?summary=1' && options.method === 'GET') {
       reads++;
-      return reply({items:[{id:1,title:'Note',content:'initial',tags:'',folder_id:null}]});
+      return reply({items:[{id:1,title:'Note',folder_id:null}]});
     }
     if (options.method === 'PUT') {
       const payload = JSON.parse(options.body);
@@ -146,10 +149,12 @@ test('new note creation and switching documents wait for the latest write', asyn
   const writes = [];
   let release;
   fields['#noteContent'] = {value:'', addEventListener(type, fn) { this.input = fn; }};
-  globalThis.fetch = async path => reply({items: path === '/api/articles'
-    ? [{id:1,title:'old',content:'original',tags:'',folder_id:null}] : []});
+  const original = {id:1,title:'old',content:'original',tags:'',folder_id:null};
+  globalThis.fetch = async path => path === '/api/articles/1' ? reply({item:original})
+    : reply({items: path === '/api/articles?summary=1' ? [{id:1,title:'old',folder_id:null}] : []});
   await routes.notes(new URLSearchParams('id=1'));
   globalThis.fetch = async (path, options) => {
+    if (path === '/api/articles/1') return reply({item:original});
     const data = JSON.parse(options.body);
     writes.push([options.method, path, data.content]);
     if (options.method === 'POST') await new Promise(resolve => { release = resolve; });
@@ -167,4 +172,107 @@ test('new note creation and switching documents wait for the latest write', asyn
   await Promise.all([saving, switching]);
   assert.deepEqual(writes, [['POST','/api/articles','draft'],['PUT','/api/articles/2','finished']]);
   assert.match(view.innerHTML, /id="noteContent"[^>]*>original</);
+});
+
+test('GET retries transient responses once, writes never retry', async () => {
+  const { api } = await import('../static/js/api.js');
+  let attempts = 0;
+  globalThis.fetch = async () => ++attempts === 1
+    ? { ok:false, status:503, json: async () => ({error:'unavailable'}) }
+    : reply({ok:true});
+  assert.deepEqual(await api('GET','/settings'),{ok:true});
+  assert.equal(attempts,2);
+  attempts = 0;
+  await assert.rejects(api('POST','/todos',{}),/unavailable/);
+  assert.equal(attempts,1);
+});
+
+test('a slower view cannot replace the latest navigation', async () => {
+  const { go } = await import('../static/js/core.js');
+  window.scrollTo = () => {};
+  view.classList = {remove() {},add() {}};
+  let release;
+  let ready;
+  const started = new Promise(resolve => { ready = resolve; });
+  routes.first = async () => {
+    await new Promise(resolve => { release = resolve; ready(); });
+    view.innerHTML = 'first';
+  };
+  routes.last = async () => { view.innerHTML = 'last'; };
+  globalThis.location = {hash:'#/first'};
+  const a = go();
+  await started;
+  location.hash = '#/last';
+  const b = go();
+  release();
+  await Promise.all([a,b]);
+  assert.equal(view.innerHTML,'last');
+});
+
+test('today capture saves once, refreshes the page and keeps newer input', async () => {
+  const { forms } = await import('../static/js/core.js');
+  await import('../static/js/views/today.js');
+  state.route = 'today';
+  const original = routes.today;
+  let renders = 0;
+  let writes = 0;
+  routes.today = async () => { renders++; };
+  view.classList = { remove() {}, add() {} };
+  const input = { value: 'first' };
+  const form = { elements: { content: input } };
+  globalThis.fetch = async (path, options) => {
+    assert.equal(path, '/api/quick-notes');
+    assert.equal(JSON.parse(options.body).content, 'first');
+    writes++;
+    return reply({});
+  };
+  try {
+    await Promise.all([forms.capture(form), forms.capture(form)]);
+    assert.equal(writes, 1);
+    assert.equal(renders, 1);
+    assert.equal(input.value, '');
+    input.value = 'first';
+    const saving = forms.capture(form);
+    input.value = 'second';
+    await saving;
+    assert.equal(input.value, 'second');
+    assert.equal(renders, 1);
+    assert.equal(writes, 2);
+    globalThis.fetch = async () => reply({});
+    await actions['pick-focus']({dataset:{id:1}, closest:()=>null});
+    assert.equal(renders, 2);
+  } finally {
+    routes.today = original;
+  }
+});
+
+test('leaving notes discards pending detail responses', async () => {
+  let release;
+  globalThis.fetch = async () => new Promise(resolve => { release = resolve; });
+  const loading = actions['select-note']({dataset:{id:'9'}});
+  await actions['flush-note']();
+  view.innerHTML = 'another page';
+  release(reply({item:{id:9,title:'late note',content:'late'}}));
+  await loading;
+  assert.equal(view.innerHTML, 'another page');
+});
+
+test('opening a file saves edits made while the new file is loading', async () => {
+  const { createLocalLibrary } = await import('../static/js/views/localLibrary.js');
+  const { localKB, openLocalFile } = createLocalLibrary(() => {});
+  localKB.openFile = { mount_id:1, rel:'a.md', content:'before' };
+  const saved = [];
+  let release;
+  globalThis.fetch = async (url, options) => {
+    if (options.method === 'GET') return new Promise(resolve => { release = resolve; });
+    saved.push(JSON.parse(options.body).content);
+    return reply({});
+  };
+  const load = openLocalFile(1,'b.md');
+  localKB.openFile.content = 'during load';
+  localKB.fileDirty = true;
+  release(reply({rel:'b.md', content:'new file'}));
+  await load;
+  assert.deepEqual(saved,['during load']);
+  assert.equal(localKB.openFile.rel,'b.md');
 });

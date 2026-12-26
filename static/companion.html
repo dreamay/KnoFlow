@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>今日清单 · 知行台</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="companion">
+  <main>
+    <header><strong>知行台 · 今日清单</strong><button id="theme" class="btn btn-sm">切换主题</button></header>
+    <p id="status" role="status"></p>
+    <form class="card" id="pair">
+      <h1>配对此浏览器</h1>
+      <p class="set-desc">在主机浏览器的「设置与数据 → 浏览器配对」生成一次性配对码。仅限可信局域网，HTTP 连接未加密。</p>
+      <label>浏览器名称<input id="device" class="input" required maxlength="40" value="我的浏览器"></label>
+      <label>8 位配对码<input id="code" type="password" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" class="input" required autocomplete="one-time-code"></label>
+      <button class="btn btn-primary">配对并打开今日清单</button>
+    </form>
+    <section id="daily" hidden>
+      <header><h1 id="date"></h1><button id="reload" class="btn btn-sm">刷新</button></header>
+      <form id="capture" class="card"><label>快速记录<input class="input" id="idea" maxlength="2000" required placeholder="把想法留到收集箱"></label>
+        <button class="btn btn-primary">存入收集箱</button></form>
+      <section class="card"><h2>今日任务</h2><div id="tasks"></div></section>
+      <section class="card"><h2>今日日程</h2><div id="events"></div></section>
+      <button id="logout" class="btn">退出并撤销配对</button>
+    </section>
+  </main>
+  <script type="module" src="/js/companion.js"></script>
+</body>
+</html>

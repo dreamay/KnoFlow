@@ -1,3 +1,4 @@
+import { platformSections, bindPlatform } from './platform.js';
 import { $, I, esc, localISO, pad2, refresh, state } from './core.js';
 import { api, guard, submitGuard } from './api.js';
 import { openModal, toast } from './components.js';
@@ -73,6 +74,7 @@ export function openSettings() {
           <button class="btn btn-sm btn-primary" type="button" id="autoBakRun">立即备份</button>
         </div>
       </section>
+      ${platformSections}
       <section class="set-section">
         <div class="set-title">清新主题</div>
         <div class="set-actions"><button class="btn" type="button" id="settingsLight">清风玉露 · 浅色</button><button class="btn" type="button" id="settingsDark">静谧青岚 · 深色</button></div>
@@ -88,6 +90,7 @@ export function openSettings() {
       </section>`,
     foot: '<button class="btn" type="button" data-close>关闭</button><button class="btn btn-primary" type="button" id="settingsSave">保存设置</button>',
     onMount(element, close) {
+      bindPlatform(element);
       api('GET', '/settings').then((settings) => {
         $('#settingsName', element).value = settings.user_name;
         state.theme = settings.theme;

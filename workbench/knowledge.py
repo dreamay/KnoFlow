@@ -11,6 +11,7 @@ import threading
 import webbrowser
 from datetime import datetime
 from .api import api
+from .file_index import index as text_index
 from .common import ApiError, get_db, like_pattern, now_iso, optional_id, require_project, row_of
 
 TEXT_EXTS = {
@@ -171,6 +172,7 @@ def kb_mount_delete(req):
     conn = get_db()
     try:
         row_of(conn, "kb_mounts", mid, "知识库挂载目录")
+        text_index.clear()
         conn.execute("DELETE FROM kb_mounts WHERE id=?", (mid,))
         conn.commit()
         return {"ok": True}
@@ -408,7 +410,7 @@ SKIP_SEARCH_DIRS = {
 }
 
 
-def search_local_kb(conn, query: str, mount_id: int | None = None, limit: int = 30) -> list[dict]:
+def search_local_kb(conn, query: str, mount_id: int | None = None, limit: int = 30, stats=None) -> list[dict]:
     q = (query or "").strip().lower()
     if not q:
         return []
@@ -417,8 +419,8 @@ def search_local_kb(conn, query: str, mount_id: int | None = None, limit: int = 
     else:
         rows = conn.execute("SELECT * FROM kb_mounts ORDER BY sort_order ASC, id ASC").fetchall()
     hits: list[dict] = []
-    scanned_files = 0
     for row in rows:
+        scanned_files = 0
         mount = dict(row)
         root_real = os.path.realpath(os.path.expanduser(mount["root_path"]))
         if not os.path.isdir(root_real):
@@ -428,12 +430,16 @@ def search_local_kb(conn, query: str, mount_id: int | None = None, limit: int = 
             rel_dir = os.path.relpath(dirpath, root_real).replace(os.sep, "/")
             if rel_dir == ".":
                 rel_dir = ""
+            if scanned_files > 2000:
+                break
             for fname in filenames:
-                if fname.startswith(".") or fname == ".DS_Store":
+                if fname.startswith(".") or os.path.islink(os.path.join(dirpath, fname)):
                     continue
                 scanned_files += 1
                 if scanned_files > 2000:
-                    return hits
+                    if stats is not None:
+                        stats["truncated"] = True
+                    break
                 full_path = os.path.join(dirpath, fname)
                 rel_path = f"{rel_dir}/{fname}" if rel_dir else fname
                 ext = os.path.splitext(fname)[1].lower()
@@ -441,14 +447,12 @@ def search_local_kb(conn, query: str, mount_id: int | None = None, limit: int = 
                 snippet = ""
                 if not name_match and ext in TEXT_EXTS:
                     try:
-                        if os.path.getsize(full_path) <= 512_000:
-                            with open(full_path, "r", encoding="utf-8", errors="ignore") as fh:
-                                text = fh.read()
-                            idx = text.lower().find(q)
-                            if idx != -1:
-                                start = max(0, idx - 36)
-                                end = min(len(text), idx + len(q) + 64)
-                                snippet = text[start:end].replace("\n", " ").strip()
+                        text, lower = text_index.read(full_path)
+                        idx = lower.find(q)
+                        if idx != -1:
+                            start = max(0, idx - 36)
+                            end = min(len(text), idx + len(q) + 64)
+                            snippet = text[start:end].replace("\n", " ").strip()
                     except OSError:
                         pass
                 if name_match or snippet:
@@ -531,8 +535,10 @@ def kb_fs_search(req):
         return {"items": []}
     conn = get_db()
     try:
-        items = search_local_kb(conn, query, mount_id=mid, limit=40)
-        return {"items": items}
+        stats = {"truncated": False}
+        limit = 6 if req.q("compact") == "1" else 40
+        items = search_local_kb(conn, query, mount_id=mid, limit=limit, stats=stats)
+        return {"items": items, **stats}
     finally:
         conn.close()
 
@@ -681,13 +687,23 @@ def article_list(req):
             folder_id = optional_id(folder_q, "知识库文件夹")
             clauses.append("folder_id=?")
             params.append(folder_id)
-    sql = "SELECT * FROM articles"
+    columns = "id,title,pinned,folder_id,updated_at" if req.q("summary") == "1" else "*"
+    sql = f"SELECT {columns} FROM articles"
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
     sql += " ORDER BY pinned DESC,updated_at DESC,id DESC"
     conn = get_db()
     try:
         return {"items": [dict(row) for row in conn.execute(sql, params).fetchall()]}
+    finally:
+        conn.close()
+
+
+@api("GET", "/api/articles/<int:aid>")
+def article_detail(req):
+    conn = get_db()
+    try:
+        return {"item": dict(row_of(conn, "articles", int(req.p("aid")), "笔记"))}
     finally:
         conn.close()
 
