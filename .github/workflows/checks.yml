@@ -4,17 +4,8 @@ permissions:
   contents: read
 jobs:
   regression:
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # The Python 3.9 toolchain is unavailable on Ubuntu 26.04.
-          - python: "3.9"
-            runner: ubuntu-24.04
-          - python: "3.12"
-            runner: ubuntu-latest
     env:
       TZ: Asia/Shanghai
       WORKBENCH_DATA_DIR: ${{ github.workspace }}/.ci-data
@@ -24,7 +15,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python }}
+          python-version-file: .python-version
       - uses: actions/setup-node@v6
         with:
           node-version: 24
