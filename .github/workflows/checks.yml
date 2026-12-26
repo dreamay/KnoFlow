@@ -1,0 +1,35 @@
+name: Workbench checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.12"]
+    env:
+      TZ: Asia/Shanghai
+      WORKBENCH_DATA_DIR: ${{ github.workspace }}/.ci-data
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Syntax checks
+        run: |
+          python -m py_compile server.py workbench/*.py tests/*.py
+          for file in static/app.js static/js/*.js static/js/views/*.js tests/*.mjs; do
+            node --check "$file"
+          done
+      - name: Regression tests
+        run: |
+          python -m unittest discover -s tests -v
+          node --test tests/*.test.mjs
