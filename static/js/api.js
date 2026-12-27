@@ -23,7 +23,11 @@ export async function api(method, path, body) {
   } catch {
     throw new Error(`服务响应不完整（${response.status}），请稍后重试`);
   }
-  if (!response.ok) throw new Error(data?.error || `请求失败（${response.status}）`);
+  if (!response.ok) {
+    const error = new Error(data?.error || `请求失败（${response.status}）`);
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 

@@ -1,6 +1,7 @@
 import { $, I, actions, esc, forms, projectOptions, refresh, relTime, routes, state } from '../core.js';
-import { api, submitGuard } from '../api.js';
+import { api, guard, submitGuard } from '../api.js';
 import { confirmDialog, emptyHTML, openModal, pageHead, toast } from '../components.js';
+import { createCaptureDraft } from '../captureDraft.js';
 import { ensureProjects } from './tasks.js';
 import { openInboxTriageAIModal } from '../ai.js';
 
@@ -36,43 +37,95 @@ async function convertModal(note) {
     },
   });
 }
-export async function renderInbox() {
-  const query = state.inboxQuery.trim(),
-    data = await api('GET', `/quick-notes?view=${state.inboxView}&q=${encodeURIComponent(query)}`);
-  $('#view').innerHTML =
-    `${pageHead('收集箱', '先记录下来，再决定它应该去哪里')}<section class="card inbox-composer"><form data-form="inbox-create"><textarea class="textarea" name="content" maxlength="2000" placeholder="此刻在想什么"></textarea><div class="composer-foot"><span>⌘ / Ctrl + Enter 快速记录</span><button class="btn btn-primary btn-sm" type="submit">放入收集箱</button></div></form></section><div class="toolbar"><div class="seg">${[
-      ['pending', '待处理'],
-      ['processed', '已处理'],
-      ['all', '全部'],
-    ]
-      .map(
-        ([key, label]) =>
-          `<button type="button" data-act="inbox-view" data-view="${key}" class="${state.inboxView === key ? 'active' : ''}">${label}</button>`,
-      )
-      .join(
-        '',
-      )}</div><div class="search-box">${I.search}<input class="input" id="inboxSearch" placeholder="搜索记录" value="${esc(query)}"></div></div><section class="card">${data.items.length ? data.items.map((note) => `<article class="inbox-item"><div class="inbox-content">${esc(note.content)}<div class="inbox-meta">${relTime(note.created_at)}${note.processed_at ? ` · <span class="converted-tag">已转${targetNames[note.converted_type] || ''}</span>` : ''}</div></div><div class="inbox-actions">${note.processed_at ? '' : `<button class="btn btn-sm ai-btn" type="button" data-act="inbox-ai-triage" data-id="${note.id}" data-content="${esc(note.content)}">${I.sparkle}AI 整理</button><button class="btn btn-sm" type="button" data-act="inbox-convert" data-id="${note.id}" data-content="${esc(note.content)}">整理</button>`}<button class="icon-btn danger" type="button" data-act="inbox-delete" data-id="${note.id}" data-content="${esc(note.content)}">${I.trash}</button></div></article>`).join('') : emptyHTML(I.inbox, state.inboxView === 'pending' ? '收集箱已清空' : '还没有记录')}</section>`;
-  const composer = $('form[data-form="inbox-create"] textarea');
+const capture = createCaptureDraft('#inboxDraft');
+let searchTimer;
+const views = [
+  ['pending', '待处理'],
+  ['processed', '已处理'],
+  ['all', '全部'],
+];
+
+function mountInbox() {
+  $('#view').innerHTML = `${pageHead('收集箱', '先记录下来，再决定它应该去哪里')}
+    <section class="card inbox-composer">
+      <form data-form="inbox-create">
+        <textarea class="textarea" id="inboxDraft" name="content" maxlength="2000"
+          aria-label="快速记录" placeholder="此刻在想什么"></textarea>
+        <div class="composer-foot"><span>⌘ / Ctrl + Enter 快速记录</span>
+          <button class="btn btn-primary btn-sm" type="submit">放入收集箱</button>
+        </div>
+      </form>
+    </section>
+    <div class="toolbar">
+      <div class="seg">${views.map(([key, label]) =>
+        `<button type="button" data-act="inbox-view" data-view="${key}">${label}</button>`).join('')}</div>
+      <div class="search-box">${I.search}<input class="input" id="inboxSearch" type="search"
+        aria-label="搜索记录" placeholder="搜索记录" value="${esc(state.inboxQuery)}"></div>
+    </div>
+    <section class="card" id="inboxResults" aria-live="polite"></section>`;
+  const composer = capture.mount();
   composer.addEventListener('keydown', (event) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    if (!event.isComposing && (event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault();
       composer.form.requestSubmit();
     }
   });
-  let timer;
-  $('#inboxSearch').addEventListener('input', (event) => {
-    state.inboxQuery = event.target.value;
-    clearTimeout(timer);
-    timer = setTimeout(refresh, 220);
-  });
+  const search = $('#inboxSearch');
+  const updateSearch = (event) => {
+    clearTimeout(searchTimer);
+    if (event.isComposing) return;
+    state.inboxQuery = search.value;
+    searchTimer = setTimeout(() => {
+      if (search.isConnected && state.route === 'inbox') guard(refresh);
+    }, 220);
+  };
+  search.addEventListener('input', updateSearch);
+  search.addEventListener('compositionend', updateSearch);
 }
+
+function inboxItemHTML(note) {
+  const content = esc(note.content);
+  const converted = note.processed_at
+    ? ` · <span class="converted-tag">已转${targetNames[note.converted_type] || ''}</span>` : '';
+  const attrs = `data-id="${note.id}" data-content="${content}"`;
+  return `<article class="inbox-item">
+    <div class="inbox-content">${content}<div class="inbox-meta">${relTime(note.created_at)}${converted}</div></div>
+    <div class="inbox-actions">
+      ${note.processed_at ? '' : `
+        <button class="btn btn-sm ai-btn" type="button" data-act="inbox-ai-triage" ${attrs}>${I.sparkle}AI 整理</button>
+        <button class="btn btn-sm" type="button" data-act="inbox-convert" ${attrs}>整理</button>`}
+      <button class="icon-btn danger" type="button" aria-label="删除记录" data-act="inbox-delete" ${attrs}>${I.trash}</button>
+    </div>
+  </article>`;
+}
+
+export async function renderInbox() {
+  clearTimeout(searchTimer);
+  if (!$('#inboxResults')) mountInbox();
+  const query = state.inboxQuery.trim();
+  const view = state.inboxView;
+  const data = await api('GET', `/quick-notes?view=${view}&q=${encodeURIComponent(query)}`);
+  if (query !== state.inboxQuery.trim() || view !== state.inboxView) return;
+  for (const [key] of views) {
+    const button = $(`[data-act="inbox-view"][data-view="${key}"]`);
+    button.classList.toggle('active', key === view);
+    button.setAttribute('aria-pressed', String(key === view));
+  }
+  const count = $('#inboxCount');
+  if (count) count.textContent = data.pending_count || '';
+  const empty = query ? '没有匹配的记录' : view === 'pending' ? '收集箱已清空' : '还没有记录';
+  $('#inboxResults').innerHTML = data.items.length
+    ? data.items.map(inboxItemHTML).join('')
+    : emptyHTML(I.inbox, empty);
+}
+
 forms['inbox-create'] = async (form) => {
-  const input = form.elements.content,
-    content = input.value.trim();
-  if (!content) return;
-  await api('POST', '/quick-notes', { content });
-  toast('已放入收集箱');
-  await refresh();
+  const saved = await capture.submit(form.elements.content, async (content) => {
+    await api('POST', '/quick-notes', { content });
+    toast('已放入收集箱');
+    return true;
+  });
+  if (saved && state.route === 'inbox') await refresh();
 };
 Object.assign(actions, {
   'inbox-view': (element) => {

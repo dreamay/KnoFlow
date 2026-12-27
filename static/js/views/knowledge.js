@@ -27,7 +27,7 @@ const kb = {
   expanded: loadSet('wb_kb_expanded'),
   mode: window.innerWidth > 1100 ? 'split' : 'edit',
   dirty: false,
-  query: '',
+  conflict: '',
   timer: null,
   saving: null,
   revision: 0,
@@ -37,6 +37,17 @@ function saveStatus(text) {
   const el = $('#noteSaveState');
   if (el) el.textContent = text;
 }
+function showConflict(error) {
+  kb.conflict = error.status === 404 ? '原笔记已被删除。' : '原笔记已在其他位置修改。';
+  clearTimeout(kb.timer);
+  saveStatus('版本冲突');
+  const panel = $('#noteConflict');
+  if (panel) {
+    panel.hidden = false;
+    $('#noteConflictText').textContent = kb.conflict;
+  }
+}
+
 function childrenOf(parentId) {
   return kb.folders.filter((f) => (f.parent_id ?? null) === (parentId ?? null));
 }
@@ -102,18 +113,20 @@ function builtinFolderBranchHTML(folder, depth = 0) {
   </div>`;
 }
 function builtinSidebarHTML() {
-  const unfiled = docsInFolder(null);
+  const starred = kb.list.filter((note) => note.pinned);
   return `<div class="kb-smart-views">
       <button class="kb-smart-item ${kb.scope === 'all' ? 'active' : ''}" type="button" data-act="kb-scope" data-scope="all"><span>${I.book}全部笔记</span><span class="count">${kb.list.length}</span></button>
-      <button class="kb-smart-item ${kb.scope === 'pinned' ? 'active' : ''}" type="button" data-act="kb-scope" data-scope="pinned"><span>${I.pin}置顶星标</span><span class="count">${kb.list.filter((n) => n.pinned).length}</span></button>
+      <button class="kb-smart-item ${kb.scope === 'pinned' ? 'active' : ''}" type="button" data-act="kb-scope" data-scope="pinned"><span>${I.pin}置顶星标</span><span class="count">${starred.length}</span></button>
     </div>
-    <div class="kb-tree-section">
+    ${kb.scope === 'pinned'
+      ? `<div class="kb-flat-docs">${starred.map((note) => treeDocRowHTML(note, 0)).join('') || emptyHTML(I.pin, '还没有置顶笔记')}</div>`
+      : `<div class="kb-tree-section">
       <div class="kb-tree-section-head"><span>内置目录</span><button class="kb-mini-btn" type="button" data-act="kb-new-folder">${I.folderPlus}</button></div>
       <div class="kb-tree-list">${childrenOf(null)
         .map((f) => builtinFolderBranchHTML(f, 0))
         .join('')}</div>
-      <div class="kb-flat-docs">${unfiled.map((d) => treeDocRowHTML(d, 0)).join('')}</div>
-    </div>`;
+      <div class="kb-flat-docs">${docsInFolder(null).map((d) => treeDocRowHTML(d, 0)).join('')}</div>
+    </div>`}`;
 }
 function builtinEditorHTML() {
   const note = kb.current;
@@ -123,16 +136,21 @@ function builtinEditorHTML() {
     <div class="kb-topbar">
       <div class="kb-breadcrumb"><span>内置笔记</span></div>
       <div class="note-tools">
-        <span class="save-state" id="noteSaveState">${kb.dirty ? '等待保存' : '已保存'}</span>
+        <span class="save-state" id="noteSaveState" role="status">${kb.conflict ? '版本冲突' : kb.dirty ? '等待保存' : '已保存'}</span>
         <button class="btn btn-sm ai-btn" type="button" data-act="note-ai-write">${I.sparkle}AI 写作</button>
         <div class="seg">
           <button type="button" data-act="note-mode" data-mode="edit" class="${kb.mode === 'edit' ? 'active' : ''}">编辑</button>
           <button type="button" data-act="note-mode" data-mode="split" class="${kb.mode === 'split' ? 'active' : ''}">分屏</button>
           <button type="button" data-act="note-mode" data-mode="preview" class="${kb.mode === 'preview' ? 'active' : ''}">阅读</button>
         </div>
-        <button class="icon-btn ${note.pinned ? 'is-pinned' : ''}" type="button" data-act="note-pin">${I.pin}</button>
-        <button class="icon-btn danger" type="button" data-act="delete-note">${I.trash}</button>
+        <button class="icon-btn ${note.pinned ? 'is-pinned' : ''}" type="button" data-act="note-pin" aria-label="${note.pinned ? '取消置顶' : '置顶笔记'}">${I.pin}</button>
+        <button class="icon-btn danger" type="button" data-act="delete-note" aria-label="删除笔记">${I.trash}</button>
       </div>
+    </div>
+    <div id="noteConflict" class="note-conflict" role="alert" ${kb.conflict ? '' : 'hidden'}>
+      <span><strong id="noteConflictText">${esc(kb.conflict)}</strong>自动保存已暂停，当前内容还在此标签页。</span>
+      <button type="button" class="btn btn-sm btn-primary" data-act="note-save-copy">另存为副本</button>
+      <button type="button" class="btn btn-sm" data-act="note-reload">放弃草稿并刷新</button>
     </div>
     <div class="kb-doc-header">
       <input class="note-title" id="noteTitle" maxlength="120" placeholder="输入笔记标题…" value="${esc(note.title)}">
@@ -167,6 +185,7 @@ function syncEditor() {
   if (preview && kb.mode === 'split') preview.innerHTML = renderMarkdown(kb.current.content);
   kb.revision++;
   kb.dirty = true;
+  if (kb.conflict) return;
   saveStatus('等待保存');
   clearTimeout(kb.timer);
   kb.timer = setTimeout(() => guard(saveCurrentNote), 600);
@@ -174,10 +193,12 @@ function syncEditor() {
 function saveCurrentNote() {
   clearTimeout(kb.timer);
   if (kb.saving) return kb.saving;
+  if (kb.conflict) return Promise.reject(new Error('请先处理笔记版本冲突'));
   if (!kb.current || !kb.dirty) return;
   kb.saving = writeNoteChanges(kb.current)
     .catch((error) => {
-      saveStatus('保存失败，按 ⌘/Ctrl + S 重试');
+      if (kb.current?.id && [404, 409].includes(error.status)) showConflict(error);
+      else saveStatus('保存失败，按 ⌘/Ctrl + S 重试');
       throw error;
     })
     .finally(() => {
@@ -192,6 +213,7 @@ async function writeNoteChanges(note) {
     const revision = kb.revision;
     saveStatus('保存中…');
     const payload = {
+      revision: note.revision,
       title: note.title.trim() || '未命名文档',
       content: note.content,
       tags: note.tags,
@@ -204,6 +226,7 @@ async function writeNoteChanges(note) {
       : await api('POST', '/articles', payload);
     if (kb.current !== note) return;
     note.id = item.id;
+    note.revision = item.revision;
     if (revision !== kb.revision) continue;
     Object.assign(note, item);
     kb.dirty = false;
@@ -313,10 +336,12 @@ function cancelPendingReads() {
 
 async function selectNote(id) {
   const ticket = ++selection;
+  const revision = kb.revision;
   const note = id ? (await api('GET', `/articles/${id}`)).item : null;
   if (ticket !== selection || localKB.tab !== 'builtin') return;
   if (kb.dirty) await saveCurrentNote();
   if (ticket !== selection || localKB.tab !== 'builtin') return;
+  if (kb.current?.id === id && revision !== kb.revision) return;
   kb.current = note;
   paintView();
 }
@@ -346,7 +371,7 @@ Object.assign(actions, {
     $('#noteTitle')?.focus();
   },
   'new-note-in': async (el) => {
-    if (kb.dirty) await saveCurrentNote();
+    await saveCurrentNote();
     const fid = Number(el.dataset.folderId);
     kb.expanded.add(fid);
     saveSet('wb_kb_expanded', kb.expanded);
@@ -365,13 +390,53 @@ Object.assign(actions, {
     $('#noteTitle')?.focus();
   },
   'select-note': async (el) => {
-    if (kb.dirty) await saveCurrentNote();
+    if (kb.dirty || kb.conflict) await saveCurrentNote();
     await selectNote(Number(el.dataset.id));
   },
   'save-note': flushEdits,
   'flush-note': () => {
     cancelPendingReads();
     return flushEdits();
+  },
+  'note-save-copy': async () => {
+    if (!kb.conflict || kb.saving) return;
+    const original = kb.current;
+    kb.current = {
+      ...original,
+      id: null,
+      revision: undefined,
+      title: original.title.slice(0, 115) + '（副本）',
+    };
+    kb.conflict = '';
+    kb.dirty = true;
+    kb.scope = 'all';
+    kb.revision++;
+    paintView();
+    await saveCurrentNote();
+    toast('已另存副本，原笔记保持不变');
+  },
+  'note-reload': async () => {
+    if (!kb.conflict || !(await confirmDialog({
+      title: '放弃当前草稿？',
+      text: '将丢弃此标签页尚未保存的编辑，重新读取笔记列表。此操作无法撤销。',
+      okText: '放弃并刷新',
+    }))) return;
+    const current = kb.current;
+    const revision = kb.revision;
+    const [articles, folders] = await Promise.all([api('GET', '/articles?summary=1'), api('GET', '/kb/folders')]);
+    const id = articles.items.find((item) => item.id === current.id)?.id ?? articles.items[0]?.id;
+    const latest = id ? (await api('GET', `/articles/${id}`)).item : null;
+    if (current !== kb.current || !kb.conflict) return;
+    if (revision !== kb.revision) {
+      toast('读取期间草稿已修改，已保留编辑内容', 'err');
+      return;
+    }
+    kb.list = articles.items;
+    kb.folders = folders.items;
+    kb.current = latest;
+    kb.conflict = '';
+    kb.dirty = false;
+    paintView();
   },
   'note-ai-write': () => {
     if (!kb.current) return;
@@ -414,7 +479,7 @@ Object.assign(actions, {
     paintView();
   },
   'delete-note': async () => {
-    if (kb.saving) await kb.saving;
+    await saveCurrentNote();
     const note = kb.current;
     if (!note) return;
     if (note.id) {
@@ -425,7 +490,13 @@ Object.assign(actions, {
         }))
       )
         return;
-      await api('DELETE', `/articles/${note.id}`);
+      try {
+        const query = note.revision ? '?revision=' + encodeURIComponent(note.revision) : '';
+        await api('DELETE', `/articles/${note.id}${query}`);
+      } catch (error) {
+        if ([404, 409].includes(error.status)) showConflict(error);
+        throw error;
+      }
     }
     clearTimeout(kb.timer);
     kb.current = null;
@@ -434,7 +505,7 @@ Object.assign(actions, {
   },
   'kb-scope': (el) => {
     kb.scope = el.dataset.scope;
-    paintView();
+    $('#kbTreeContainer').innerHTML = builtinSidebarHTML();
   },
   'kb-toggle-folder': (el) => {
     const id = Number(el.dataset.id);

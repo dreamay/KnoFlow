@@ -213,3 +213,29 @@ class PlatformTests(unittest.TestCase):
         with self.assertRaises(ApiError):
             create_bundle()
         self.assertFalse(list((self.root / 'backups').glob('*.zip')))
+
+    def test_two_tabs_cannot_overwrite_or_delete_a_newer_note(self):
+        self.start()
+        with patch('workbench.knowledge.now_iso', return_value='2026-05-01T12:00:00'):
+            _, created = self.call('POST', 'articles', {'title': 'A', 'content': 'initial'})
+            path = f"articles/{created['item']['id']}"
+            first = self.call('GET', path)[1]['item']
+            second = self.call('GET', path)[1]['item']
+            self.assertEqual(first, created['item'])
+            status, updated = self.call('PUT', path, {'content': 'edited', 'revision': first['revision']})
+            self.assertEqual(status, 200)
+            self.assertNotEqual(first['revision'], updated['item']['revision'])
+            self.assertEqual(self.call('PUT', path, {'content': 'stale', 'revision': second['revision']})[0], 409)
+            self.assertEqual(self.call('DELETE', path + '?revision=' + second['revision'])[0], 409)
+            self.assertEqual(self.call('GET', path)[1]['item']['content'], 'edited')
+            self.assertEqual(self.call('DELETE', path + '?revision=' + updated['item']['revision'])[0], 200)
+            self.assertEqual(self.call('GET', path)[0], 404)
+
+    def test_inbox_pending_count_ignores_filter_and_search(self):
+        self.start()
+        nid = self.call('POST', 'quick-notes', {'content': 'sample'})[1]['item']['id']
+        self.call('POST', 'quick-notes', {'content': 'other'})
+        self.call('POST', f'quick-notes/{nid}/convert', {'to': 'article'})
+        result = self.call('GET', 'quick-notes?view=processed&q=absent')[1]
+        self.assertEqual(result['items'], [])
+        self.assertEqual(result['pending_count'], 1)

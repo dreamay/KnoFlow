@@ -193,6 +193,7 @@ export function refresh() {
   return scheduleRender(false);
 }
 
+let lastNotesHash = '#/notes';
 async function navigateToHash() {
   const raw = (location.hash || '#/today').replace(/^#\/?/, '');
   const [path, queryString = ''] = raw.split('?');
@@ -222,13 +223,21 @@ async function navigateToHash() {
     if (name === 'week') state.insightTab = 'week';
   }
   if (!routes[route]) route = 'today';
-  if (state.route === 'notes' && route !== 'notes' && actions['flush-note'])
-    await actions['flush-note']();
+  if (state.route === 'notes' && actions['flush-note']) {
+    try {
+      await actions['flush-note']();
+    } catch (error) {
+      // A blocked hash change must not leave the URL pointing at an unopened page.
+      if (nextRender !== true) history.replaceState(history.state, '', lastNotesHash);
+      throw error;
+    }
+  }
   state.route = route;
   $$('.nav-item,.mobile-nav a').forEach((link) =>
     link.classList.toggle('active', link.dataset.route === route),
   );
   await routes[route](new URLSearchParams(queryString));
+  if (route === 'notes') lastNotesHash = '#/' + raw;
   animateView();
   window.scrollTo(0, 0);
 }

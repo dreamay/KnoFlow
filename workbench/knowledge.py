@@ -1,5 +1,7 @@
 from __future__ import annotations
 import base64
+import hashlib
+import json
 import mimetypes
 import os
 import re
@@ -699,11 +701,22 @@ def article_list(req):
         conn.close()
 
 
+def _article_detail(conn, aid, expected=None):
+    item = dict(row_of(conn, "articles", aid, "笔记"))
+    # Timestamps have second precision. Include fields changed by other writers
+    # (e.g. removing a folder or project) even when updated_at is unchanged.
+    encoded = json.dumps(item, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    item["revision"] = hashlib.sha256(encoded).hexdigest()
+    if expected is not None and expected != item["revision"]:
+        raise ApiError(409, "笔记已在其他位置修改，请另存副本或读取最新版本")
+    return item
+
+
 @api("GET", "/api/articles/<int:aid>")
 def article_detail(req):
     conn = get_db()
     try:
-        return {"item": dict(row_of(conn, "articles", int(req.p("aid")), "笔记"))}
+        return {"item": _article_detail(conn, int(req.p("aid")))}
     finally:
         conn.close()
 
@@ -718,8 +731,9 @@ def article_create(req):
             "INSERT INTO articles (title,content,tags,pinned,created_at,updated_at,project_id,folder_id) VALUES (?,?,?,?,?,?,?,?)",
             (*fields[:4], now, now, fields[4], fields[5]),
         )
+        item = _article_detail(conn, cur.lastrowid)
         conn.commit()
-        return {"item": dict(row_of(conn, "articles", cur.lastrowid, "笔记"))}
+        return {"item": item}
     finally:
         conn.close()
 
@@ -729,14 +743,16 @@ def article_update(req):
     aid = int(req.p("aid"))
     conn = get_db()
     try:
-        row = row_of(conn, "articles", aid, "笔记")
+        conn.execute("BEGIN IMMEDIATE")
+        row = _article_detail(conn, aid, req.body.get("revision"))
         fields = _article_fields(conn, req.body, row)
         conn.execute(
             "UPDATE articles SET title=?,content=?,tags=?,pinned=?,updated_at=?,project_id=?,folder_id=? WHERE id=?",
             (*fields[:4], now_iso(), fields[4], fields[5], aid),
         )
+        item = _article_detail(conn, aid)
         conn.commit()
-        return {"item": dict(row_of(conn, "articles", aid, "笔记"))}
+        return {"item": item}
     finally:
         conn.close()
 
@@ -794,7 +810,8 @@ def article_delete(req):
     aid = int(req.p("aid"))
     conn = get_db()
     try:
-        row_of(conn, "articles", aid, "笔记")
+        conn.execute("BEGIN IMMEDIATE")
+        _article_detail(conn, aid, req.q("revision", None))
         conn.execute("DELETE FROM articles WHERE id=?", (aid,))
         conn.commit()
         return {"ok": True}

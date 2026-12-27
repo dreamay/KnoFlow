@@ -276,3 +276,151 @@ test('opening a file saves edits made while the new file is loading', async () =
   assert.deepEqual(saved,['during load']);
   assert.equal(localKB.openFile.rel,'b.md');
 });
+
+test('queued note edits use the latest server revision and a conflict can be saved as a copy', async () => {
+  const field = { value: '', addEventListener(type, fn) { this.input = fn; } };
+  fields['#noteContent'] = field;
+  const badge = fields['#noteSaveState'] = {};
+  const original = {id:11,title:'Review',content:'before',revision:'one',tags:'',folder_id:null};
+  globalThis.fetch = async path => path === '/api/articles/11' ? reply({item:original})
+    : reply({items: path === '/api/articles?summary=1' ? [{id:11,title:'Review'}] : []});
+  await routes.notes(new URLSearchParams('id=11'));
+  const writes = [];
+  let release;
+  globalThis.fetch = async (path, options) => {
+    const data = JSON.parse(options.body);
+    writes.push({method:options.method, data});
+    if (writes.length === 1) {
+      await new Promise(resolve => { release = resolve; });
+      return reply({item:{...original,...data,revision:'two'}});
+    }
+    if (options.method === 'PUT') return {ok:false,status:409,json:async()=>({error:'changed'})};
+    return reply({item:{...data,id:12,revision:'copy'}});
+  };
+  field.value = 'edit';
+  field.input();
+  const save = actions['save-note']();
+  field.value = 'my draft';
+  field.input();
+  release();
+  await assert.rejects(save);
+  assert.deepEqual(writes.map(w=>w.data.revision), ['one','two']);
+  assert.match(badge.textContent,/冲突/);
+  await actions['note-save-copy']();
+  assert.equal(writes[2].method,'POST');
+  assert.equal(writes[2].data.content,'my draft');
+  assert.equal(writes[2].data.revision,undefined);
+  assert.equal(badge.textContent,'已保存');
+});
+
+test('inbox capture blocks duplicate submits and keeps a draft typed during the request', async () => {
+  await import('../static/js/views/inbox.js');
+  const {forms} = await import('../static/js/core.js');
+  const input = {value:'first'};
+  const form = {elements:{content:input}};
+  let writes = 0;
+  globalThis.fetch = async () => { writes++; return reply({}); };
+  const capture = forms['inbox-create'];
+  const saving = Promise.all([capture(form), capture(form)]);
+  input.value = 'next';
+  await saving;
+  assert.equal(writes,1);
+  assert.equal(input.value,'next');
+});
+
+test('blocked note navigation restores the URL so the target can be selected again', async () => {
+  const {go} = await import('../static/js/core.js');
+  const flush = actions['flush-note'];
+  const old = state.route;
+  state.route = 'notes';
+  globalThis.location = {hash:'#/inbox'};
+  globalThis.history = {replaceState(_data,_title,url) { location.hash = url; }};
+  actions['flush-note'] = async () => { throw new Error('unsaved'); };
+  try {
+    await assert.rejects(go(), /unsaved/);
+    assert.equal(state.route,'notes');
+    assert.equal(location.hash,'#/notes');
+  } finally {
+    actions['flush-note'] = flush;
+    state.route = old;
+    delete globalThis.history;
+  }
+});
+
+test('inbox filters repaint only results and leave the composer and search intact', async () => {
+  const { renderInbox } = await import('../static/js/views/inbox.js');
+  const editor = {value:'in progress'};
+  const search = {value:'absent'};
+  fields['#inboxDraft'] = editor;
+  fields['#inboxSearch'] = search;
+  fields['#inboxResults'] = {};
+  fields['#inboxCount'] = {};
+  const selectors = ['pending','processed','all'].map(key => `[data-act="inbox-view"][data-view="${key}"]`);
+  for (const key of selectors) fields[key] = {classList:{toggle() {}}, setAttribute() {}};
+  const initial = view.innerHTML;
+  state.inboxQuery = search.value;
+  state.inboxView = 'processed';
+  globalThis.fetch = async () => reply({items:[],pending_count:4});
+  try {
+    await renderInbox();
+    assert.equal(fields['#inboxCount'].textContent,4);
+    assert.match(fields['#inboxResults'].innerHTML,/没有匹配/);
+    assert.equal(view.innerHTML,initial);
+    assert.equal(editor.value,'in progress');
+    assert.equal(search.value,'absent');
+  } finally {
+    for (const key of [...selectors,'#inboxDraft','#inboxResults','#inboxSearch','#inboxCount']) delete fields[key];
+    state.inboxView = 'pending';
+    state.inboxQuery = '';
+  }
+});
+
+test('starred list includes pinned notes inside closed folders and hides ordinary notes', async () => {
+  const first = {id:1,title:'Pinned',folder_id:7,pinned:1};
+  const second = {id:2,title:'Ordinary',folder_id:null,pinned:0};
+  globalThis.fetch = async path => {
+    if (path === '/api/articles/1') return reply({item:{...first,content:'memo',tags:''}});
+    if (path === '/api/articles?summary=1') return reply({items:[first,second]});
+    return reply({items:[]});
+  };
+  await routes.notes(new URLSearchParams('id=1'));
+  const tree = fields['#kbTreeContainer'] = {};
+  actions['kb-scope']({dataset:{scope:'pinned'}});
+  assert.match(tree.innerHTML,/Pinned/);
+  assert.doesNotMatch(tree.innerHTML,/Ordinary/);
+  actions['kb-scope']({dataset:{scope:'all'}});
+  assert.match(tree.innerHTML,/Ordinary/);
+  delete fields['#kbTreeContainer'];
+});
+
+test('today draft survives refresh and a save in flight cannot be submitted again after remount', async () => {
+  const { forms } = await import('../static/js/core.js');
+  const { renderToday } = await import('../static/js/views/today.js');
+  const makeInput = () => ({value:'',addEventListener(name,fn) { this[name] = fn; }});
+  const original = fields['#todayCaptureInput'] = makeInput();
+  let finish, writes = 0;
+  globalThis.fetch = async (path, options) => {
+    if (options.method === 'POST') {
+      writes++;
+      if (writes === 1) await new Promise(resolve => { finish = resolve; });
+      return reply({});
+    }
+    return path === '/api/projects' ? reply({items:[]}) :
+      reply({today:todayStr(),user_name:'',todos:[],events:[],habits:[],stats:{}});
+  };
+  await renderToday();
+  original.value = 'old draft';
+  original.input();
+  const saving = forms.capture({elements:{content:original}});
+  const replacement = fields['#todayCaptureInput'] = makeInput();
+  await renderToday();
+  assert.equal(replacement.value,'old draft');
+  await forms.capture({elements:{content:replacement}});
+  replacement.value = 'new draft';
+  replacement.input();
+  finish();
+  await saving;
+  assert.equal(writes,1);
+  assert.equal(replacement.value,'new draft');
+  delete fields['#todayCaptureInput'];
+});

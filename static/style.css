@@ -1476,3 +1476,15 @@ kbd {
 .companion #tasks label { display: flex; gap: 12px; align-items: baseline; overflow-wrap: anywhere; }
 .companion input[type=checkbox] { accent-color: var(--accent); }
 .companion #status { color: var(--accent-ink); }
+
+.note-conflict:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 18px;
+  background: var(--warning-soft);
+  color: var(--text);
+  font-size: 13px;
+}
+.note-conflict span { flex: 1 1 240px; }

@@ -25,7 +25,12 @@ def quick_note_list(req):
     sql += " ORDER BY id DESC"
     conn = get_db()
     try:
-        return {"items": [dict(row) for row in conn.execute(sql, params).fetchall()]}
+        conn.execute("BEGIN")
+        items = [dict(row) for row in conn.execute(sql, params)]
+        count = len(items) if view == "pending" and not query else conn.execute(
+            "SELECT COUNT(*) FROM quick_notes WHERE processed_at IS NULL"
+        ).fetchone()[0]
+        return {"items": items, "pending_count": count}
     finally:
         conn.close()
 

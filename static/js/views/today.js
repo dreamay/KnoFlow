@@ -13,6 +13,7 @@ import {
   todayStr,
   weekdayCN,
 } from '../core.js';
+import { createCaptureDraft } from '../captureDraft.js';
 import { api, submitGuard } from '../api.js';
 import { emptyHTML, openModal, toast } from '../components.js';
 import { ensureAIConfigured } from '../ai.js';
@@ -78,29 +79,23 @@ export async function renderToday() {
   <div class="today-grid"><div class="stack"><section class="card"><div class="card-head"><div class="card-title">今日焦点 <span class="card-count">${focusTasks.length} / 3</span></div><a class="card-link" href="#/tasks">全部任务${I.arrow}</a></div><div class="focus-list">${focusTasks.length ? focusTasks.map((task, index) => taskRowHTML(task, { focus: true, focusNumber: index + 1 })).join('') : emptyHTML(I.flag, '选择一到三件今天最重要的事')}</div><div class="add-row"><button class="btn btn-sm" type="button" data-act="new-focus" ${focusTasks.length >= 3 ? 'disabled' : ''}>${I.plus}新建焦点</button><button class="card-link" type="button" data-act="choose-focus" ${focusTasks.length >= 3 ? 'disabled' : ''}>从任务选择${I.arrow}</button></div></section>
   <section class="card"><div class="card-head"><div class="card-title">正在推进 <span class="card-count">${projects.length}</span></div><a class="card-link" href="#/projects">全部项目${I.arrow}</a></div>${projects.length ? projects.slice(0, 4).map(projectHTML).join('') : emptyHTML(I.folder, '创建一个项目，把任务与文档放在一起', '<button class="btn btn-primary" type="button" data-act="new-project">新建项目</button>')}</section></div>
   <div class="stack"><section class="card"><div class="card-head"><div class="card-title">接下来</div><a class="card-link" href="#/calendar">日历${I.arrow}</a></div>${data.events.length ? data.events.map(eventHTML).join('') : emptyHTML(I.calendar, '今天还没有日程', '<button class="btn" type="button" data-act="new-event">添加日程</button>')}</section>${focusCardHTML()}<section class="card"><div class="card-head"><div class="card-title">今日习惯</div><a class="card-link" href="#/habits">管理${I.arrow}</a></div>${data.habits.length ? data.habits.map((habit) => `<div class="habit-inline"><button class="habit-check ${habit.checked_today ? 'on' : ''}" type="button" data-act="toggle-habit" data-id="${habit.id}" data-day="${data.today}">${I.check}</button><span>${esc(habit.name)}</span><small class="card-count">连续 ${habit.streak} 天</small></div>`).join('') : emptyHTML(I.target, '建立一个想坚持的小习惯')}</section></div></div>`;
+  capture.mount();
   updateFocusUI();
 }
-const capturing = new WeakSet();
+const capture = createCaptureDraft('#todayCaptureInput');
 async function saveCapture(input, useAI = false) {
-  if (!input || capturing.has(input)) return;
-  const content = input.value.trim();
-  if (!content) {
+  if (!input?.value.trim()) {
     toast('请先输入一句话内容', 'err');
-    input.focus();
+    input?.focus();
     return;
   }
-  capturing.add(input);
-  try {
-    if (useAI && !(await ensureAIConfigured())) return;
+  const saved = await capture.submit(input, async (content) => {
+    if (useAI && !(await ensureAIConfigured())) return false;
     const result = await api('POST', useAI ? '/ai/quick-capture' : '/quick-notes', { content });
     toast(useAI ? result.summary || `已自动归类为${result.label}` : '已放入收集箱');
-    // Repainting would discard a new draft typed while the previous request was in flight.
-    if (input.isConnected === false || input.value.trim() !== content) return;
-    input.value = '';
-    await refresh();
-  } finally {
-    capturing.delete(input);
-  }
+    return true;
+  });
+  if (saved?.cleared && state.route === 'today') await refresh();
 }
 
 forms.capture = (form) => saveCapture(form.elements.content);
