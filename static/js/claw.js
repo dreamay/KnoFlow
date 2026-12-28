@@ -1,4 +1,5 @@
 import { $, I, cache, esc, refresh, renderMarkdown } from './core.js';
+import { sourcesHTML } from './webLinks.js';
 import { api } from './api.js';
 import { toast } from './components.js';
 import { ensureAIConfigured } from './ai.js';
@@ -77,6 +78,7 @@ function stepsHTML(steps, running = false) {
         <span class="claw-step-dot">${s.running ? '⋯' : (s.ok === false ? '✕' : '✓')}</span>
         <div class="claw-step-body">
           <div class="claw-step-label">${esc(s.label || s.name)} <span class="claw-lvl">${esc(s.level || 'L0')}</span></div>
+          ${s.name === 'research_site' && s.ok ? '<a class="card-link" data-claw-act="close" href="#/research">查看网站研究 →</a>' : ''}
           <div class="claw-step-sum">${esc(s.summary || (s.running ? '执行中…' : ''))}</div>
         </div>
       </div>`).join('')}
@@ -100,6 +102,14 @@ function approvalCardHTML(a) {
   </div>`;
 }
 
+function answerHTML(content, steps) {
+  const web = Array.isArray(steps) && steps.find((s) => s.name === 'web_search');
+  if (web) {
+    return `<div class="claw-bubble web-answer">${esc(content)}</div>${sourcesHTML(web.sources)}`;
+  }
+  return `<div class="claw-bubble md">${renderMarkdown(content || '')}</div>`;
+}
+
 function chatTabHTML() {
   const sessionOpts = claw.sessions.length
     ? claw.sessions.map((s) => `<option value="${s.id}" ${s.id === claw.sessionId ? 'selected' : ''}>${s.kind === 'heartbeat' ? '[巡检] ' : ''}${esc(s.title)}</option>`).join('')
@@ -111,7 +121,7 @@ function chatTabHTML() {
     }
     return `<div class="claw-msg assistant">
       ${stepsHTML(m.steps, false)}
-      <div class="claw-bubble md">${renderMarkdown(m.content || '')}</div>
+      ${answerHTML(m.content, m.steps)}
     </div>`;
   }).join('');
 
@@ -119,7 +129,7 @@ function chatTabHTML() {
     ? `<div class="claw-msg assistant live">
         ${stepsHTML(claw.liveSteps, true)}
         ${claw.liveThinking && !claw.liveText ? '<div class="claw-thinking">思考与规划下一步…</div>' : ''}
-        ${claw.liveText ? `<div class="claw-bubble md">${renderMarkdown(claw.liveText)}</div>` : ''}
+        ${claw.liveText ? answerHTML(claw.liveText, claw.liveSteps) : ''}
       </div>`
     : '';
 
@@ -151,10 +161,11 @@ function chatTabHTML() {
     <div class="claw-composer">
       <textarea class="textarea claw-input" id="clawInput" rows="2" placeholder="输入指令，例如：帮我查明天下午有没有空，安排 1 小时评审会并建 2 个准备任务（Enter 发送，Shift+Enter 换行）" ${claw.busy ? 'disabled' : ''}></textarea>
       <div class="claw-composer-foot">
-        <span class="save-state">⌘J 随时呼出 · 高危操作强制确认</span>
+        <span class="save-state">联网问答会向必应发送本次问题，模型将读取问题与搜索摘要</span>
         ${claw.busy
           ? '<button class="btn btn-sm btn-danger" type="button" data-claw-act="stop">停止</button>'
-          : '<button class="btn btn-sm btn-primary" type="button" data-claw-act="send">发送执行</button>'}
+          : `<button class="btn btn-sm" type="button" data-claw-act="web" title="用必应搜索本次问题，不执行工作台操作">${I.search}联网问答</button>
+             <button class="btn btn-sm btn-primary" type="button" data-claw-act="send">发送执行</button>`}
       </div>
     </div>
   </div>`;
@@ -278,7 +289,7 @@ function renderDrawer() {
   const input = $('#clawInput', drawer);
   if (input) {
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         sendPrompt();
       }
@@ -350,6 +361,7 @@ async function runStream(url, payload) {
         if (found) {
           found.running = false;
           found.ok = ev.ok;
+          if (ev.sources) found.sources = ev.sources;
           found.summary = ev.summary;
         } else {
           claw.liveSteps.push({ ...ev, running: false });
@@ -389,16 +401,20 @@ async function runStream(url, payload) {
   }
 }
 
-async function sendPrompt(customText = null) {
+async function sendPrompt(customText = null, web = false) {
   if (claw.busy) return;
-  if (!await ensureAIConfigured()) return;
   const input = $('#clawInput');
   const text = (customText !== null ? customText : (input ? input.value : '')).trim();
-  if (!text) return;
+  if (!text) {
+    input?.focus();
+    return toast('请先输入问题', 'err');
+  }
+  if (web && text.length > 300) return toast('联网问题最多 300 字', 'err');
+  if (!await ensureAIConfigured() || claw.busy) return;
   if (input) input.value = '';
   claw.messages.push({ role: 'user', content: text, steps: [] });
   claw.pendingApprovals = [];
-  await runStream('/api/claw/stream', { session_id: claw.sessionId, prompt: text });
+  await runStream('/api/claw/stream', { session_id: claw.sessionId, prompt: text, web });
 }
 
 export async function toggleClaw(forceOpen = null) {
@@ -460,8 +476,8 @@ export function setupClaw() {
         } else {
           await sendPrompt(txt);
         }
-      } else if (act === 'send') {
-        await sendPrompt();
+      } else if (act === 'send' || act === 'web') {
+        await sendPrompt(null, act === 'web');
       } else if (act === 'stop') {
         claw.abortCtrl?.abort();
       } else if (act === 'accept-approval' || act === 'reject-approval') {

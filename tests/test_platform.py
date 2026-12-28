@@ -13,7 +13,7 @@ from workbench import db, project_workspace
 from workbench.api import ApiError, dispatch_api
 
 
-class PlatformTests(unittest.TestCase):
+class TemporaryWorkbench(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -59,6 +59,8 @@ class PlatformTests(unittest.TestCase):
         finally:
             c.close()
 
+
+class PlatformTests(TemporaryWorkbench):
     def test_local_request_boundary(self):
         self.start()
         self.assertEqual(self.call('GET','overview')[0], 200)

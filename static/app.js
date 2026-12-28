@@ -13,6 +13,7 @@ import './js/views/calendar.js';
 import './js/views/inbox.js';
 import './js/views/knowledge.js';
 import './js/views/links.js';
+import './js/views/research.js';
 import './js/views/growth.js';
 import './js/views/review.js';
 

@@ -226,7 +226,7 @@ export function openSettings() {
           const { confirmDialog } = await import('./components.js');
           const counts = [['projects', '项目'], ['todos', '任务'], ['articles', '笔记'], ['events', '日程']]
             .map(([key, label]) => `${label} ${parsed.data[key]?.length ?? '缺失'}`).join('、');
-          const text = `将导入${counts}。当前业务数据将被覆盖，待审批操作将清除。恢复前自动保留数据库副本。确定继续吗？`;
+          const text = `将导入${counts}。当前业务数据将被覆盖，待审批操作和网站研究任务将清除。恢复前自动保留数据库副本。确定继续吗？`;
           if (!await confirmDialog({ title: '从备份恢复', text, okText: '覆盖并恢复' })) return;
           await api('POST', '/import', parsed);
           close();

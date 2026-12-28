@@ -215,6 +215,7 @@ def _resolve_workspace_root(conn, project_id=None, mount_id=None) -> tuple[str, 
 # level: "L0" (read-only), "L1" (workbench reversible write), "L2" (high-risk / requires explicit user approval)
 
 TOOL_META: dict[str, dict] = {
+    "research_site": {"label": "采集公开网站并生成报告", "level": "L2", "mutates": True},
     "get_today_overview": {"label": "查看今日概览", "level": "L0", "mutates": False},
     "list_schedule": {"label": "查询日程安排", "level": "L0", "mutates": False},
     "list_tasks": {"label": "查询任务列表", "level": "L0", "mutates": False},
@@ -242,6 +243,10 @@ TOOL_META: dict[str, dict] = {
 
 
 def build_risk_note(name: str, args: dict) -> str:
+    if name == "research_site":
+        save = "报告和原文" if args.get("archive", True) else "报告"
+        return (f"单次访问 {args.get('url')} 及其同站链接，最多 {args.get('limit', 8)} 页。"
+                f"将标题、日期、正文摘录和研究问题发送给配置的模型，并保存{save}到知识库。")
     if name == "delete_workbench_item":
         return f"将永久删除 {args.get('item_type')} #{args.get('item_id')}，请确认。"
     if name == "write_workspace_file":
@@ -256,6 +261,27 @@ def build_risk_note(name: str, args: dict) -> str:
 
 
 TOOL_SPECS: list[dict] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "research_site",
+            "description": "按用户明确提供的公开网址，提交一次同站采集和 AI 总结任务，报告保存到知识库。仅返回排队状态。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "用户指定的完整 HTTP(S) 地址"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                    "depth": {"type": "integer", "minimum": 0, "maximum": 3},
+                    "days": {"type": "integer", "enum": [0, 7, 30], "description": "0 不限，7 最近一周，30 最近一个月"},
+                    "keyword": {"type": "string", "description": "仅保留标题或正文包含此关键词的文章"},
+                    "topic": {"type": "string", "description": "用户希望研究的问题"},
+                    "archive": {"type": "boolean", "description": "另存正文，默认开启"},
+                    "project_id": {"type": "integer"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -624,6 +650,10 @@ TOOL_SPECS: list[dict] = [
 
 def execute_tool(name: str, args: dict) -> dict:
     args = args if isinstance(args, dict) else {}
+    if name == "research_site":
+        from .research import create_job
+        job = create_job(dict(args, hours=0, ai=True, public_dns=False))
+        return {"job_id": job["id"], "status": "已排队，请到网站研究查看进度和报告"}
     conn = get_db()
     try:
         today = date.today().isoformat()

@@ -18,6 +18,7 @@ from workbench import routes  # noqa: F401
 from workbench.access import access, validate_request
 from workbench.ai import stream_ai_assist
 from workbench.api import ApiError, dispatch_api
+from workbench.research import start_research_loop
 from workbench.backup import start_auto_backup_loop
 from workbench.claw_agent import start_claw_heartbeat_loop, stream_claw_approval, stream_claw_turn
 from workbench.db import get_db, init_db
@@ -210,6 +211,7 @@ def main():
 
     init_db()
     start_auto_backup_loop()
+    start_research_loop()
     start_claw_heartbeat_loop()
     if args.reset_links:
         conn = get_db()

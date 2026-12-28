@@ -40,7 +40,7 @@ EXPORT_TABLES = {
 }
 
 TABLE_CLEAR_ORDER = [
-    "claw_approvals", "claw_messages", "claw_sessions", "habit_checks", "focus_sessions", "milestones", "project_files", "file_versions", "todos", "quick_notes", "links", "articles",
+    "research_jobs", "claw_approvals", "claw_messages", "claw_sessions", "habit_checks", "focus_sessions", "milestones", "project_files", "file_versions", "todos", "quick_notes", "links", "articles",
     "kb_folders", "kb_mounts", "events", "projects", "habits", "week_items", "goals", "week_reviews",
 ]
 

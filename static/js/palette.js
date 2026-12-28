@@ -12,6 +12,7 @@ import {
   relTime,
 } from './core.js';
 import { api, guard } from './api.js';
+import { openWeb } from './views/web.js';
 import { openTaskModal } from './views/tasks.js';
 import { openProjectModal } from './views/projects.js';
 import { openEventModal } from './views/calendar.js';
@@ -23,12 +24,17 @@ export function openPalette() {
   const wrap = document.createElement('div');
   wrap.className = 'palette-backdrop';
   wrap.id = 'palette';
-  wrap.innerHTML = `<section class="palette" role="dialog" aria-modal="true" aria-label="全局搜索"><div class="palette-input-row">${I.search}<input class="palette-input" id="paletteInput" placeholder="搜索或输入快捷操作" autocomplete="off"><kbd>Esc</kbd></div><div class="palette-results" id="paletteResults"></div><div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span></div></section>`;
+  wrap.innerHTML = `<section class="palette" role="dialog" aria-modal="true" aria-label="全局搜索"><div class="palette-input-row">${I.search}<input class="palette-input" id="paletteInput" placeholder="搜索或输入快捷操作" autocomplete="off"><button type="button" class="btn btn-sm" id="paletteWeb">网页搜索</button><kbd>Esc</kbd></div><div class="palette-results" id="paletteResults"></div><div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span></div></section>`;
   $('#paletteRoot').appendChild(wrap);
   wrap.addEventListener('mousedown', (event) => {
     if (event.target === wrap) closePalette();
   });
   const input = $('#paletteInput');
+  $('#paletteWeb').onclick = () => {
+    const query = input.value.trim();
+    closePalette();
+    guard(() => openWeb(query));
+  };
   input.addEventListener('input', () => {
     palette.query = input.value;
     clearTimeout(palette.timer);
@@ -128,6 +134,8 @@ function defaults() {
     ['projects', '全部项目', I.folder],
     ['inbox', '收集箱', I.inbox],
     ['notes', '知识库', I.book],
+    ['web', '网页搜索', I.search],
+    ['research', '网站研究', I.book],
     ['links', '资源导航', I.compass],
     ['growth', '目标与习惯', I.target],
     ['insights', '周报与回顾', I.chart],

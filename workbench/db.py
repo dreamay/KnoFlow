@@ -7,7 +7,7 @@ from datetime import date, datetime
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.abspath(os.environ.get("WORKBENCH_DATA_DIR") or os.path.join(APP_DIR, "data"))
 DB_PATH = os.path.abspath(os.environ.get("WORKBENCH_DB") or os.path.join(DATA_DIR, "workbench.db"))
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -121,6 +121,21 @@ CREATE TABLE IF NOT EXISTS articles (
   updated_at TEXT NOT NULL,
   project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
   folder_id INTEGER REFERENCES kb_folders(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS research_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  url TEXT NOT NULL,
+  options_json TEXT NOT NULL,
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  hours INTEGER NOT NULL DEFAULT 0,
+  next_run TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'queued',
+  detail TEXT NOT NULL DEFAULT '',
+  token TEXT NOT NULL DEFAULT '',
+  seen_json TEXT NOT NULL DEFAULT '[]',
+  added INTEGER NOT NULL DEFAULT 0,
+  report_id INTEGER REFERENCES articles(id) ON DELETE SET NULL,
+  updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS habits (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

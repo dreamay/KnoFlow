@@ -29,8 +29,9 @@ def _digest(file):
     return result.hexdigest()
 
 
-def _check_db(conn):
-    if conn.execute("PRAGMA user_version").fetchone()[0] != db.SCHEMA_VERSION:
+def _check_db(conn, restoring=False):
+    versions = (9, db.SCHEMA_VERSION) if restoring else (db.SCHEMA_VERSION,)
+    if conn.execute("PRAGMA user_version").fetchone()[0] not in versions:
         raise ApiError(400, "备份数据库版本不匹配")
     if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or conn.execute(
         "PRAGMA foreign_key_check"
@@ -153,7 +154,9 @@ def restore_bundle(archive, destination):
             files = _unpack(archive, temp)
             conn = sqlite3.connect(temp / "workbench.db")
             try:
-                _check_db(conn)
+                _check_db(conn, restoring=True)
+                if conn.execute("PRAGMA user_version").fetchone()[0] >= 10:
+                    conn.execute("UPDATE research_jobs SET status='paused',token='',next_run='',detail='恢复后已暂停'")
                 for rowid, pid, name, digest in conn.execute(
                     "SELECT id,project_id,stored_path,sha256 FROM file_versions"
                 ).fetchall():
